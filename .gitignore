@@ -2,9 +2,28 @@
 # Veritas Platform Master Git Ignore Rules
 # ==========================================
 
+# Secrets & Local Configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+credentials*.json
+service-account*.json
+secrets.*
+application-local.properties
+application-local.yml
+
 # Archives & Backups
 archive/
 data/postgres_data/
+data/run/
 *.bak
 *.react-backup.html
 *.pw
