@@ -10,6 +10,8 @@ from typing import List, Dict, Tuple, Set, Optional
 
 
 class TokenSpan:
+    __slots__ = ("token", "start", "end", "index")
+
     def __init__(self, token: str, start: int, end: int, index: int):
         self.token = token
         self.start = start
@@ -21,6 +23,8 @@ class TokenSpan:
 
 
 class Fingerprint:
+    __slots__ = ("hash_val", "start_char", "end_char", "token_start", "token_end")
+
     def __init__(
         self,
         hash_val: int,
@@ -61,8 +65,7 @@ def strip_exclusions(
     # 1. Exclude bibliography / references section (typically from header to end of file)
     if exclude_bibliography:
         biblio_pattern = re.compile(
-            r"(?im)^(?:\s*(?:references|bibliography|works cited|literature cited)\s*[:.]?\s*)$",
-            re.MULTILINE,
+            r"(?im)^[ \t]*(?:references|bibliography|works cited|literature cited)[ \t]*[:.]?[ \t\r]*$"
         )
         match = biblio_pattern.search(text)
         if match:
@@ -85,8 +88,8 @@ def strip_exclusions(
     if exclude_quotes:
         quote_patterns = [
             re.compile(r"\"([^\"]{10,})\""),
-            re.compile(r"“([^”]{10,})”"),
-            re.compile(r"«([^»]{10,})»"),
+            re.compile(r"“([^“”]{10,})”"),
+            re.compile(r"«([^«»]{10,})»"),
         ]
         for pattern in quote_patterns:
             for m in pattern.finditer(intermediate_text):
@@ -113,8 +116,8 @@ def tokenize_with_spans(text: str) -> List[TokenSpan]:
     Converts tokens to lowercase for case-insensitive matching.
     """
     token_spans = []
-    # Match alphanumeric words
-    word_regex = re.compile(r"\b[a-zA-Z0-9_\u00C0-\u017F]+\b")
+    # Match words in any script, so non-Latin documents also give tokens
+    word_regex = re.compile(r"\w+")
     for idx, match in enumerate(word_regex.finditer(text)):
         word = match.group(0).lower()
         token_spans.append(
@@ -148,11 +151,12 @@ def compute_kgram_rolling_hashes(
     if n < k or k <= 0:
         return []
 
-    # Pre-hash individual tokens into 64-bit integers
-    token_hashes = [
-        int(hashlib.md5(t.token.encode("utf-8")).hexdigest()[:16], 16)
-        for t in token_spans
-    ]
+    # Pre-hash each distinct token into a 64-bit integer
+    hash_of = {
+        token: int(hashlib.md5(token.encode("utf-8")).hexdigest()[:16], 16)
+        for token in {t.token for t in token_spans}
+    }
+    token_hashes = [hash_of[t.token] for t in token_spans]
 
     b_k_minus_1 = pow(KR_BASE, k - 1, KR_MOD)
 
@@ -221,8 +225,13 @@ def generate_fingerprints(
     )
     token_spans = tokenize_with_spans(clean_text)
 
+    return winnow_tokens(token_spans, k, w), token_spans, exclusions
+
+
+def winnow_tokens(token_spans: List[TokenSpan], k: int, w: int) -> List[Fingerprint]:
+    """Selects the winnowed fingerprints of a token sequence."""
     if not token_spans:
-        return [], token_spans, exclusions
+        return []
 
     # Clamp k if text has fewer tokens than requested k
     effective_k = max(1, min(k, len(token_spans)))
@@ -232,7 +241,7 @@ def generate_fingerprints(
     num_hashes = len(kgram_hashes)
 
     if num_hashes == 0:
-        return [], token_spans, exclusions
+        return []
 
     # 2. Winnowing algorithm: sliding window of size w
     effective_w = max(1, min(w, num_hashes))
@@ -251,7 +260,7 @@ def generate_fingerprints(
                 min_item["token_end"],
             )
         )
-        return fingerprints, token_spans, exclusions
+        return fingerprints
 
     for i in range(num_hashes - effective_w + 1):
         window = kgram_hashes[i : i + effective_w]
@@ -273,5 +282,4 @@ def generate_fingerprints(
                 )
             )
 
-    return fingerprints, token_spans, exclusions
-
+    return fingerprints
