@@ -69,7 +69,7 @@ def calculate_function_words_vector(words: List[str]) -> Dict[str, float]:
     total_words = max(1, len(words))
     counts = Counter(w.lower() for w in words)
     vector = {}
-    for fw in sorted(list(FUNCTION_WORDS)[:20]):
+    for fw in sorted(FUNCTION_WORDS)[:20]:
         vector[fw] = round((counts.get(fw, 0) / total_words) * 1000.0, 2)
     return vector
 
@@ -140,22 +140,14 @@ def detect_stylometric_anomaly(
     current_wp = extract_writeprint(current_text)
 
     if not baseline_submissions or len(baseline_submissions) == 0:
-        # Default baseline simulation if historical submissions not present
-        is_synthetic_suspicious = (
-            current_wp['burstiness']['coefficient_of_variation'] < 0.25 and 
-            current_wp['type_token_ratio'] > 0.65
-        )
         return {
             "current_writeprint": current_wp,
             "has_historical_baseline": False,
-            "anomaly_detected": is_synthetic_suspicious,
-            "anomaly_confidence": 72.5 if is_synthetic_suspicious else 12.0,
-            "anomaly_type": "SYNTHETIC_HOMOGENEITY" if is_synthetic_suspicious else "NONE",
-            "explanation": (
-                "Document exhibits artificially low sentence variance alongside high lexical density, "
-                "characteristic of synthetic paraphrasers." if is_synthetic_suspicious else 
-                "No prior baseline provided; within standard organic writing variance."
-            )
+            "anomaly_detected": False,
+            "anomaly_confidence": None,
+            "anomaly_type": "NO_BASELINE",
+            "flags": [],
+            "explanation": "No earlier work by this author was supplied, so no comparison was made.",
         }
 
     # Aggregate baseline Writeprint
