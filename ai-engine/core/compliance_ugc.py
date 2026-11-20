@@ -1,186 +1,282 @@
 """
-Veritas Regulatory Compliance Module: UGC 2018 Regulations
-Automates the University Grants Commission (UGC) 2018 Regulations on:
-"Promotion of Academic Integrity and Prevention of Plagiarism in Higher Educational Institutions"
+Veritas UGC 2018 reference module.
 
-Features:
-1. Statutory 4-Tier Penalty Level Classification (Levels 0, 1, 2, 3)
-2. Mandated Exclusions Engine (Quotes, References, Generic terms, Mathematical formulas)
-3. DAIP (Departmental Academic Integrity Panel) Fact-Finding Dossier
-4. IAIP (Institutional Academic Integrity Panel) Disciplinary Penalty Determination
+Source: University Grants Commission (Promotion of Academic Integrity and Prevention of
+Plagiarism in Higher Educational Institutions) Regulations, 2018. Gazette of India
+Extraordinary, Part III, Section 4, 23 July 2018 (F. 1-18/2010(CPP-II)).
+https://www.ugc.gov.in/pdfnews/7771545_academic-integrity-Regulation2018.pdf
+
+The module maps a similarity percentage to the level that regulation 8 describes. It shows
+the text of regulation 12 for that level. It does not decide a case. A percentage is not a
+finding of plagiarism. The decision rests with the institution's panels.
 """
 
+import hashlib
+import math
 import re
-from typing import Dict, List, Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from core.citations import analyze_citations
+from core.similarity import compare_documents_1to1
+
+STATUTE = (
+    "UGC (Promotion of Academic Integrity and Prevention of Plagiarism in Higher Educational "
+    "Institutions) Regulations, 2018"
+)
+SOURCE_URL = "https://www.ugc.gov.in/pdfnews/7771545_academic-integrity-Regulation2018.pdf"
+DECISION_NOTE = "Indicated level only. The decision rests with the panel (DAIP and IAIP)."
+SCOPE_NOTE = (
+    "Regulation 2(o) limits the regulations to work for the award of master's and research level degrees "
+    "and to publications. It leaves out assignments, term papers, project reports, course work, essays, "
+    "and answer scripts. For those, use the institution's own policy."
+)
+
+# (upper limit, level, threshold text, thesis penalty 12.1, publication penalty 12.2)
+_LEVELS: List[Tuple[float, str, str, str, str]] = [
+    (10.0, "Level 0", "Up to 10%", "Minor similarities, no penalty.", "Minor similarities, no penalty."),
+    (
+        40.0, "Level 1", "Above 10% to 40%",
+        "The student is asked to submit a revised script within a stipulated period of not more than 6 months.",
+        "The author is asked to withdraw the manuscript.",
+    ),
+    (
+        60.0, "Level 2", "Above 40% to 60%",
+        "The student is debarred from submitting a revised script for a period of one year.",
+        "The author is asked to withdraw the manuscript, is denied one annual increment, and may not supervise "
+        "any new Master's, M.Phil., or Ph.D. student or scholar for two years.",
+    ),
+    (
+        100.0, "Level 3", "Above 60%",
+        "The student's registration for the programme is cancelled.",
+        "The author is asked to withdraw the manuscript, is denied two successive annual increments, and may not "
+        "supervise any new Master's, M.Phil., or Ph.D. student or scholar for three years.",
+    ),
+]
+
+PROCEDURE = {
+    "statute": STATUTE,
+    "source_url": SOURCE_URL,
+    "departmental_panel": (
+        "Departmental Academic Integrity Panel (DAIP). It investigates, assesses the level, and sends its "
+        "recommendation to the IAIP within 45 days of the complaint (regulation 10)."
+    ),
+    "institutional_panel": (
+        "Institutional Academic Integrity Panel (IAIP). It reviews the DAIP recommendation and reports to the head "
+        "of the institution within 45 days (regulation 11)."
+    ),
+    "safeguards": (
+        "Both panels follow the principles of natural justice. A penalty applies only after misconduct is "
+        "established without doubt, all appeals are exhausted, and the person had enough opportunity to "
+        "present a defence (regulation 12)."
+    ),
+}
 
 GENERIC_ACADEMIC_TERMS = {
-    "distributed systems",
-    "machine learning",
-    "artificial intelligence",
-    "deep neural networks",
-    "natural language processing",
-    "computer science",
-    "data structures and algorithms",
-    "operating systems",
-    "relational database",
-    "concurrency control",
-    "byzantine fault tolerance",
-    "consensus protocol",
-    "university grants commission",
-    "higher educational institutions",
-    "abstract",
-    "introduction",
-    "methodology",
-    "results and discussion",
-    "conclusion",
-    "future work",
-    "references",
-    "table of contents",
+    "distributed systems", "machine learning", "artificial intelligence", "deep neural networks",
+    "natural language processing", "computer science", "data structures and algorithms", "operating systems",
+    "relational database", "concurrency control", "byzantine fault tolerance", "consensus protocol",
+    "university grants commission", "higher educational institutions",
 }
+
+_SECTION_NAMES = {
+    "references": "REFERENCES", "reference list": "REFERENCES", "list of references": "REFERENCES",
+    "bibliography": "REFERENCES", "works cited": "REFERENCES", "literature cited": "REFERENCES",
+    "table of contents": "TABLE_OF_CONTENTS", "contents": "TABLE_OF_CONTENTS",
+    "preface": "PREFACE",
+    "acknowledgement": "ACKNOWLEDGEMENTS", "acknowledgements": "ACKNOWLEDGEMENTS",
+    "acknowledgment": "ACKNOWLEDGEMENTS", "acknowledgments": "ACKNOWLEDGEMENTS",
+}
+_OTHER_HEADINGS = {
+    "abstract", "summary", "introduction", "background", "literature review", "related work", "method", "methods",
+    "methodology", "results", "discussion", "results and discussion", "conclusion", "conclusions", "future work",
+    "appendix", "appendices", "list of figures", "list of tables",
+}
+_HEADING_PREFIX = re.compile(r"^(?:#{1,6}\s{0,3})?(?:\*{1,2})?(?:(?:chapter\s)?(?:\d{1,2}|[ivx]{1,5})(?:\.\d{1,2}){0,2}[.:)]?\s{1,4})?", re.IGNORECASE)
+_INLINE_REFERENCES = re.compile(r"(?im)^\s{0,8}(?:references|bibliography|works cited)\s?:\s\S")
+_QUOTES = re.compile(r"\"[^\"]{10,2000}\"|“[^”]{10,2000}”|«[^»]{10,2000}»")
+MAX_LISTED_SEGMENTS = 50
+
+
+def _heading_name(line: str) -> Optional[str]:
+    text = line.strip()
+    if not text or len(text) > 60:
+        return None
+    text = _HEADING_PREFIX.sub("", text, count=1).strip(" *:.").lower()
+    return text if text in _SECTION_NAMES or text in _OTHER_HEADINGS else None
+
+
+def _excluded_sections(text: str) -> List[Tuple[int, int, str]]:
+    """Finds the references, contents, preface, and acknowledgements by their headings."""
+    lines, pos = [], 0
+    for line in text.splitlines(keepends=True):
+        lines.append((pos, line))
+        pos += len(line)
+    headings = [(i, start, _heading_name(line)) for i, (start, line) in enumerate(lines)]
+    headings = [h for h in headings if h[2]]
+    spans = []
+    for n, (i, start, name) in enumerate(headings):
+        kind = _SECTION_NAMES.get(name or "")
+        if not kind:
+            continue
+        if n + 1 < len(headings):
+            end = headings[n + 1][1]
+        elif kind == "REFERENCES":
+            end = len(text)
+        else:
+            # No later heading marks the end. Stop after the first paragraph, so that the body stays in.
+            end, seen = len(text), False
+            for start_of_line, line in lines[i + 1:]:
+                if line.strip():
+                    seen = True
+                elif seen:
+                    end = start_of_line
+                    break
+        if text[start:end].strip():
+            spans.append((start, end, kind))
+    inline = _INLINE_REFERENCES.search(text)
+    if inline and not any(kind == "REFERENCES" for _, _, kind in spans):
+        spans.append((inline.start(), len(text), "REFERENCES"))
+    return spans
 
 
 def apply_ugc_exclusions(text: str) -> Dict[str, Any]:
     """
-    Filters out legally protected elements under Section 7 of UGC 2018:
-    1. All quoted work reproduced with all necessary permission and/or attribution.
-    2. All references, bibliography, table of content, preface and acknowledgements.
-    3. All generic terms, laws, standard symbols, and standards equations.
+    Blanks the parts that regulation 7 leaves out of a similarity check and that software can find:
+    (i) quoted work with attribution, (ii) references, bibliography, table of contents, preface,
+    and acknowledgements. Offsets do not change.
+
+    Regulation 7(iii) also leaves out generic terms, laws, standard symbols, and standard equations.
+    Software cannot decide these. The result lists known terms for review and does not remove them.
     """
-    original_length = len(text)
-    excluded_segments = []
+    chars = list(text)
+    segments: List[Dict[str, Any]] = []
+    not_excluded: List[Dict[str, Any]] = []
 
-    # 1. Filter out direct quotations in quotes
-    def quote_replacer(match):
-        q = match.group(0)
-        excluded_segments.append({"type": "ATTRIBUTED_QUOTATION", "snippet": q[:100]})
-        return " " * len(q)
+    def blank(start: int, end: int, kind: str) -> None:
+        segments.append({"type": kind, "start_char": start, "end_char": end, "snippet": text[start:end].strip()[:150]})
+        for i in range(start, end):
+            if chars[i] not in "\r\n":
+                chars[i] = " "
 
-    clean_text = re.sub(r'["“][^"”]{10,500}["”]', quote_replacer, text)
+    for start, end, kind in _excluded_sections(text):
+        blank(start, end, kind)
+    body = "".join(chars)
+    citations = [(c["start_char"], c["end_char"]) for c in analyze_citations(text)["in_text"]]
+    for m in _QUOTES.finditer(body):
+        # The regulation covers quotes "with permission and/or attribution". A citation near the quote shows it.
+        inside = re.search(r"\b(?:1[5-9]|20)\d\d\b", m.group(0)) and re.search(r"\b[A-Z][a-z]+", m.group(0))
+        near = any(start <= m.end() + 60 and end >= m.start() - 120 for start, end in citations)
+        if near or inside:
+            blank(m.start(), m.end(), "ATTRIBUTED_QUOTATION")
+        else:
+            not_excluded.append({
+                "type": "QUOTATION_WITHOUT_CITATION", "start_char": m.start(), "end_char": m.end(),
+                "snippet": m.group(0)[:150],
+            })
 
-    # 2. Filter out References / Bibliography sections
-    biblio_match = re.search(
-        r"\b(references|bibliography|works cited)\b.*$",
-        clean_text,
-        re.IGNORECASE | re.DOTALL,
-    )
-    if biblio_match:
-        excluded_segments.append(
-            {"type": "BIBLIOGRAPHY_SECTION", "snippet": biblio_match.group(0)[:150]}
-        )
-        clean_text = clean_text[: biblio_match.start()]
-
-    # 3. Filter generic statutory / domain terms
-    for term in GENERIC_ACADEMIC_TERMS:
-        if re.search(rf"\b{re.escape(term)}\b", clean_text, re.IGNORECASE):
-            excluded_segments.append({"type": "GENERIC_DOMAIN_TERM", "term": term})
-
+    filtered = "".join(chars)
+    lowered = filtered.lower()
+    terms = sorted(t for t in GENERIC_ACADEMIC_TERMS if re.search(rf"\b{re.escape(t)}\b", lowered))
+    segments.sort(key=lambda s: s["start_char"])
     return {
-        "original_char_count": original_length,
-        "effective_evaluated_char_count": len(clean_text),
-        "excluded_segments_count": len(excluded_segments),
-        "excluded_segments": excluded_segments[:10],
-        "filtered_text": clean_text,
+        "original_char_count": len(text),
+        "effective_evaluated_char_count": len(text) - sum(s["end_char"] - s["start_char"] for s in segments),
+        "excluded_segments_count": len(segments),
+        "excluded_segments": segments[:MAX_LISTED_SEGMENTS],
+        "quotations_without_citation": not_excluded[:MAX_LISTED_SEGMENTS],
+        "generic_terms_for_review": terms,
+        "filtered_text": filtered,
+        "limits": (
+            "Veritas finds sections by their headings and quotations by their marks and a nearby citation. It does not "
+            "check permission. It does not remove generic terms, laws, symbols, equations, or common phrases of up to "
+            "14 consecutive words. The panel considers these."
+        ),
+    }
+
+
+def similarity_against_source(text: str, source_text: str) -> Dict[str, Any]:
+    """Share of the text that also occurs in the source, before and after the exclusions."""
+    options = {"exclude_quotes": False, "exclude_bibliography": False}
+    before = compare_documents_1to1(text, source_text, **options)
+    exclusions = apply_ugc_exclusions(text)
+    remaining = exclusions["filtered_text"]
+    after = compare_documents_1to1(remaining, source_text, **options) if remaining.strip() else None
+    return {
+        "before": before["containment_a_in_b"],
+        "after": after["containment_a_in_b"] if after else None,
+        "evidence": (after or before).get("evidence"),
+        "exclusions": exclusions,
     }
 
 
 def classify_ugc_2018_level(
     similarity_percentage: float,
-    user_role: str = "STUDENT",  # "STUDENT", "RESEARCHER", or "FACULTY"
+    user_role: str = "STUDENT",
+    document_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Classifies submission into the legally binding UGC 2018 Tier structure.
+    Returns the level that regulation 8 describes for a percentage, with the penalty text of regulation 12.
+    user_role: STUDENT, RESEARCHER, or FACULTY. document_type: THESIS, PUBLICATION, or ASSIGNMENT.
     """
-    sim = max(0.0, min(100.0, round(similarity_percentage, 2)))
+    value = float(similarity_percentage)
+    if not math.isfinite(value) or not 0.0 <= value <= 100.0:
+        raise ValueError("The similarity must be a number from 0 to 100.")
+    # Compare the unrounded value. 10.004 is above 10.
+    _, level, threshold, thesis, publication = next(row for row in _LEVELS if value <= row[0])
 
-    if sim <= 10.0:
-        level = "Level 0"
-        severity = "CLEAN"
-        penalty_student = "Minor similarities up to 10%; No formal penalty imposed."
-        penalty_faculty = "Minor similarities up to 10%; No formal penalty imposed."
-        hearing_required = False
-    elif sim <= 40.0:
-        level = "Level 1"
-        severity = "MODERATE"
-        penalty_student = "Required to submit a revised manuscript within a stipulated period not exceeding 6 months."
-        penalty_faculty = "Required to withdraw manuscript; Warning issued."
-        hearing_required = True
-    elif sim <= 60.0:
-        level = "Level 2"
-        severity = "HIGH"
-        penalty_student = (
-            "Debarred from submitting a revised script for a strict period of 1 year."
-        )
-        penalty_faculty = "Required to withdraw manuscript; Denied one annual increment; Disallowed co-guidance for 2 years."
-        hearing_required = True
+    kind = (document_type or "").upper() or None
+    if kind == "ASSIGNMENT":
+        applies, penalty, basis = False, None, None
+    elif kind == "THESIS" or (kind is None and user_role.upper() == "STUDENT"):
+        applies, penalty, basis = (True if kind else None), thesis, "12.1 (thesis and dissertation)"
     else:
-        level = "Level 3"
-        severity = "CRITICAL"
-        penalty_student = (
-            "Registration for the academic degree / research programme cancelled."
-        )
-        penalty_faculty = "Required to withdraw manuscript; Denied two consecutive increments; Disallowed supervision for 3 years."
-        hearing_required = True
-
-    active_penalty = (
-        penalty_faculty if user_role.upper() == "FACULTY" else penalty_student
-    )
-
+        applies, penalty, basis = (True if kind else None), publication, "12.2 (academic and research publication)"
     return {
         "ugc_level": level,
-        "similarity_index": sim,
-        "severity": severity,
-        "statutory_threshold": (
-            "Up to 10%"
-            if level == "Level 0"
-            else (
-                "10% - 40%"
-                if level == "Level 1"
-                else ("40% - 60%" if level == "Level 2" else "Above 60%")
-            )
-        ),
-        "mandated_disciplinary_penalty": active_penalty,
-        "penalties_by_role": {
-            "student_researcher": penalty_student,
-            "faculty_staff": penalty_faculty,
-        },
-        "regulatory_governance": {
-            "statute": "UGC Regulations 2018 (Promotion of Academic Integrity)",
-            "investigating_body": "Departmental Academic Integrity Panel (DAIP)",
-            "adjudicating_body": "Institutional Academic Integrity Panel (IAIP)",
-            "formal_hearing_required": hearing_required,
-        },
+        "similarity_index": round(value, 2),
+        "statutory_threshold": threshold,
+        "decision_status": DECISION_NOTE,
+        "regulation_applies": applies,
+        "scope_note": SCOPE_NOTE,
+        "penalty_in_regulation": penalty,
+        "penalty_basis": basis,
+        "penalties_by_document": {"thesis_or_dissertation": thesis, "publication": publication},
+        "procedure": dict(PROCEDURE),
     }
 
 
 def generate_daip_iaip_report(
-    student_name: str,
-    course_name: str,
+    student_name: Optional[str],
+    course_name: Optional[str],
     raw_similarity: float,
-    after_exclusions_similarity: float,
+    after_exclusions_similarity: Optional[float],
     user_role: str = "STUDENT",
+    document_type: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """
-    Generates formal DAIP & IAIP investigative report dossiers for tribunal hearing.
-    """
-    ugc_ruling = classify_ugc_2018_level(after_exclusions_similarity, user_role)
-
+    """Builds an evidence summary that a panel can read. It makes no recommendation."""
+    has_net = after_exclusions_similarity is not None
+    basis_value = after_exclusions_similarity if has_net else raw_similarity
+    indicated = classify_ugc_2018_level(basis_value, user_role, document_type)
+    seed = "\x1f".join(map(str, (student_name, course_name, raw_similarity, after_exclusions_similarity, user_role, document_type)))
     return {
-        "dossier_id": f"DAIP-{abs(hash(student_name + course_name)) % 100000:05d}",
+        "summary_id": "UGC-" + hashlib.sha256(seed.encode("utf-8", "surrogatepass")).hexdigest()[:12].upper(),
         "subject": {"name": student_name, "role": user_role, "course": course_name},
         "forensic_metrics": {
             "gross_similarity_index": round(raw_similarity, 2),
-            "net_similarity_after_ugc_exclusions": round(
-                after_exclusions_similarity, 2
-            ),
-            "excluded_percentage": round(
-                max(0.0, raw_similarity - after_exclusions_similarity), 2
-            ),
+            "net_similarity_after_ugc_exclusions": round(after_exclusions_similarity, 2) if has_net else None,
         },
-        "statutory_ruling": ugc_ruling,
-        "recommendation": (
-            "DAIP Recommendation: File closed with no penalty."
-            if ugc_ruling["ugc_level"] == "Level 0"
-            else f"DAIP Recommendation: Escalate to IAIP for enforcement of {ugc_ruling['ugc_level']} statutory penalty."
+        "classification_basis": "after_exclusions" if has_net else "raw",
+        "classification_note": (
+            "The level uses the similarity after the exclusions of regulation 7."
+            if has_net else
+            "The level uses the raw similarity. The similarity after exclusions is not known, because no source text "
+            "was supplied or no text remains after the exclusions. The raw value can be too high."
+        ),
+        "indicated_level": indicated,
+        "next_step": (
+            "The regulations list no penalty at this level."
+            if indicated["ugc_level"] == "Level 0" else
+            "If a member of the academic community suspects plagiarism with appropriate proof, regulation 9 "
+            "sends the case to the DAIP. Veritas makes no recommendation."
         ),
     }
