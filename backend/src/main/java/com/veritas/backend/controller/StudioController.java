@@ -1,16 +1,19 @@
 package com.veritas.backend.controller;
 
+import com.veritas.backend.auth.PublicAccess;
 import com.veritas.backend.service.AiEngineClient;
-import org.springframework.http.ResponseEntity;
+import org.springframework.boot.SpringBootVersion;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static com.veritas.backend.controller.Payloads.*;
+
 @RestController
 @RequestMapping("/api/studio")
-@CrossOrigin(originPatterns = "*")
 public class StudioController {
 
     private final AiEngineClient aiEngineClient;
@@ -20,66 +23,58 @@ public class StudioController {
     }
 
     @GetMapping("/health")
-    public ResponseEntity<Map<String, String>> health() {
-        Map<String, String> res = new HashMap<>();
-        res.put("status", "UP");
-        res.put("gateway", "Veritas Spring Boot 3 Gateway");
-        res.put("java_version", "21 LTS");
-        return ResponseEntity.ok(res);
+    @PublicAccess
+    public Map<String, String> health() {
+        return Map.of(
+                "status", "UP",
+                "gateway", "Veritas Gateway (Spring Boot " + SpringBootVersion.getVersion() + ")",
+                "java_version", System.getProperty("java.version"));
     }
 
     @GetMapping("/system-metrics")
-    public ResponseEntity<Map<String, Object>> systemMetrics() {
+    @PublicAccess
+    public Map<String, Object> systemMetrics() {
         Runtime rt = Runtime.getRuntime();
         Map<String, Object> metrics = new HashMap<>();
-        metrics.put("status", "HEALTHY");
+        metrics.put("status", "UP");
         metrics.put("allocated_memory_mb", (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024));
         metrics.put("total_memory_mb", rt.totalMemory() / (1024 * 1024));
         metrics.put("max_memory_mb", rt.maxMemory() / (1024 * 1024));
         metrics.put("available_processors", rt.availableProcessors());
-        metrics.put("validator_cluster", "Veritas Cryptographic Ledger Node-US-East");
-        metrics.put("active_services", List.of("Spring Boot 3 REST (:8080)", "Python FastAPI Forensics (:8000)", "React 19 Void Client (:5173)"));
-        metrics.put("timestamp", java.time.Instant.now());
-        return ResponseEntity.ok(metrics);
+        metrics.put("timestamp", Instant.now());
+        return metrics;
     }
 
     @PostMapping("/compare-1to1")
-    public ResponseEntity<Map<String, Object>> compare1to1(@RequestBody Map<String, Object> payload) {
-        String textA = (String) payload.getOrDefault("text_a", "");
-        String textB = (String) payload.getOrDefault("text_b", "");
-        String titleA = (String) payload.getOrDefault("title_a", "Document A");
-        String titleB = (String) payload.getOrDefault("title_b", "Document B");
-        boolean excludeQuotes = payload.get("exclude_quotes") != null ? Boolean.parseBoolean(payload.get("exclude_quotes").toString()) : true;
-        boolean excludeBiblio = payload.get("exclude_bibliography") != null ? Boolean.parseBoolean(payload.get("exclude_bibliography").toString()) : true;
-
-        Map<String, Object> result = aiEngineClient.compare1to1(textA, textB, titleA, titleB, excludeQuotes, excludeBiblio);
-        return ResponseEntity.ok(result);
+    @PublicAccess
+    public Map<String, Object> compare1to1(@RequestBody Map<String, Object> payload) {
+        return aiEngineClient.compare1to1(requiredText(payload, "text_a"), requiredText(payload, "text_b"),
+                text(payload, "title_a", "Document A"), text(payload, "title_b", "Document B"),
+                flag(payload, "exclude_quotes", true), flag(payload, "exclude_bibliography", true));
     }
+
+    public record CohortRequest(List<Map<String, Object>> documents, Double collusion_threshold) {}
 
     @PostMapping("/cohort-matrix")
-    public ResponseEntity<Map<String, Object>> cohortMatrix(@RequestBody Map<String, Object> payload) {
-        List<Map<String, Object>> documents = (List<Map<String, Object>>) payload.get("documents");
-        Double threshold = payload.get("collusion_threshold") != null ? Double.valueOf(payload.get("collusion_threshold").toString()) : 25.0;
-
-        Map<String, Object> result = aiEngineClient.compareCohort(documents, threshold);
-        return ResponseEntity.ok(result);
+    @PublicAccess
+    public Map<String, Object> cohortMatrix(@RequestBody CohortRequest request) {
+        if (request.documents() == null || request.documents().size() < 2) {
+            throw new IllegalArgumentException("documents needs at least two documents.");
+        }
+        return aiEngineClient.compareCohort(request.documents(), request.collusion_threshold() == null ? 25.0 : request.collusion_threshold());
     }
 
+    /** Answers 503 when the AI engine is down. There is no fallback. */
     @PostMapping("/ai-forensics")
-    public ResponseEntity<Map<String, Object>> aiForensics(@RequestBody Map<String, String> payload) {
-        String text = payload.getOrDefault("text", "");
-        Map<String, Object> result = aiEngineClient.detectAiForensics(text);
-        return ResponseEntity.ok(result);
+    @PublicAccess
+    public Map<String, Object> aiForensics(@RequestBody Map<String, Object> payload) {
+        return aiEngineClient.detectAiForensics(requiredText(payload, "text"));
     }
 
     @PostMapping("/code-ast")
-    public ResponseEntity<Map<String, Object>> codeAst(@RequestBody Map<String, String> payload) {
-        String codeA = payload.getOrDefault("code_a", "");
-        String codeB = payload.getOrDefault("code_b", "");
-        String lang = payload.getOrDefault("language", "python");
-
-        Map<String, Object> result = aiEngineClient.detectCodeAst(codeA, codeB, lang);
-        return ResponseEntity.ok(result);
+    @PublicAccess
+    public Map<String, Object> codeAst(@RequestBody Map<String, Object> payload) {
+        return aiEngineClient.detectCodeAst(requiredText(payload, "code_a"), requiredText(payload, "code_b"),
+                text(payload, "language", "python"));
     }
 }
-
