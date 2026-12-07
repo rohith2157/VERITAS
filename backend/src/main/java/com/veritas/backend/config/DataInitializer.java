@@ -1,71 +1,126 @@
 package com.veritas.backend.config;
 
+import com.veritas.backend.auth.AuthService;
 import com.veritas.backend.model.Assignment;
 import com.veritas.backend.model.Classroom;
-import com.veritas.backend.model.RubricRule;
+import com.veritas.backend.model.Role;
 import com.veritas.backend.model.Submission;
-import com.veritas.backend.repository.RubricRuleRepository;
+import com.veritas.backend.repository.ClassroomRepository;
 import com.veritas.backend.repository.SubmissionRepository;
 import com.veritas.backend.service.AuditLedgerService;
 import com.veritas.backend.service.ClassroomService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * Seeds one demo classroom into an empty database. It never removes data.
+ * The demo submissions are pending. Only an evaluation gives them a score.
+ */
 @Component
 public class DataInitializer implements CommandLineRunner {
 
+    private static final Logger log = LoggerFactory.getLogger(DataInitializer.class);
+
+    private static final String DEMO_CLASSROOM = "CS 401: Distributed Systems & Cryptographic Protocols";
+
+    private static final String DEMO_STUDENT_FILE = "raft_consensus_patel.py";
+
+    /** Older versions stored invented scores with exactly these reasons. No evaluation writes them. */
+    private static final List<String> INVENTED_REASONS = List.of(
+            "Clean Pass (Verified Ledger)",
+            "82% Collusion with Arjun Patel (Section 2)",
+            "14 Cyrillic Homoglyphs Neutralized",
+            "Synthetic AI Perplexity < 15",
+            "Clean Pass (Canonical AST)");
+
     private final ClassroomService classroomService;
+    private final ClassroomRepository classroomRepository;
     private final SubmissionRepository submissionRepository;
     private final AuditLedgerService auditLedgerService;
-    private final RubricRuleRepository rubricRuleRepository;
+    private final AuthService authService;
+    private final boolean demoEnabled;
 
     public DataInitializer(ClassroomService classroomService,
+                           ClassroomRepository classroomRepository,
                            SubmissionRepository submissionRepository,
                            AuditLedgerService auditLedgerService,
-                           RubricRuleRepository rubricRuleRepository) {
+                           AuthService authService,
+                           @Value("${veritas.demo.enabled:false}") boolean demoEnabled) {
         this.classroomService = classroomService;
+        this.classroomRepository = classroomRepository;
         this.submissionRepository = submissionRepository;
         this.auditLedgerService = auditLedgerService;
-        this.rubricRuleRepository = rubricRuleRepository;
+        this.authService = authService;
+        this.demoEnabled = demoEnabled;
     }
 
     @Override
-    public void run(String... args) throws Exception {
-        // 1. Seed Enterprise Classroom (CS 401: Distributed Systems & Cryptographic Protocols)
-        Classroom classroom = classroomService.createClassroom(
-                "CS 401: Distributed Systems & Cryptographic Protocols",
-                "Computer Science",
-                "Dr. Evelyn Chen"
-        );
-        classroom.setJoinCode("CS-401-FALL");
+    @Transactional
+    public void run(String... args) {
+        resetInventedScores();
+        if (!demoEnabled) return;
+        if (classroomRepository.count() == 0) seedDemo();
+        linkDemoStudent();
+    }
 
-        // 2. Seed Assignment 3: Raft Consensus & Byzantine Fault Tolerance
+    /** Changes old seeded rows back to pending demo rows. */
+    private void resetInventedScores() {
+        List<Submission> rows = submissionRepository.findByPenaltyReasonIn(INVENTED_REASONS);
+        for (Submission row : rows) {
+            row.setDemo(true);
+            row.setStatus(Submission.PENDING);
+            row.setSimilarityScore(null);
+            row.setEvaluatedResult(null, null, null);
+            auditLedgerService.sealSubmission(row);
+            submissionRepository.save(row);
+            classroomRepository.findById(classroomService.getAssignment(row.getAssignmentId()).getClassroomId())
+                    .filter(c -> DEMO_CLASSROOM.equals(c.getName()))
+                    .ifPresent(c -> {
+                        c.setDemo(true);
+                        classroomRepository.save(c);
+                    });
+        }
+        if (!rows.isEmpty()) log.info("Removed the invented scores of {} old demo submissions", rows.size());
+    }
+
+    /** The demo student account owns the seeded row of Arjun Patel, so the student view has content. */
+    private void linkDemoStudent() {
+        List<Submission> rows = submissionRepository.findByFilenameAndDemoTrueAndSubmitterUserIdIsNull(DEMO_STUDENT_FILE);
+        if (rows.isEmpty()) return;
+        Long demoStudentId = authService.demoUser(Role.STUDENT).getId();
+        for (Submission row : rows) {
+            row.setSubmitterUserId(demoStudentId);
+            submissionRepository.save(row);
+        }
+    }
+
+    private void seedDemo() {
+        Classroom classroom = classroomService.createClassroom(
+                DEMO_CLASSROOM,
+                "Computer Science",
+                "Dr. Evelyn Chen",
+                null,
+                true
+        );
+        classroom.setJoinCode("CS-401-DEMO");
+        classroomRepository.save(classroom);
+
         Assignment assignment = classroomService.createAssignment(
                 classroom.getId(),
                 "Assignment 3: Raft Consensus & Byzantine Fault Tolerance",
                 "Implement cluster leader election, log replication, and safety guarantees with fault tolerance.",
                 "Compare Raft and Paxos consensus algorithms. Implement randomized timer leader election.",
                 100.0,
-                "2026-10-15"
+                LocalDate.now().plusDays(14).toString()
         );
 
-        // 3. Clear existing auto-rubrics and configure calibrated enterprise rubric rules
-        rubricRuleRepository.deleteAll();
-        Long assignId = assignment != null && assignment.getId() != null ? assignment.getId() : 1L;
-        rubricRuleRepository.save(new RubricRule(assignId, 0.0, 15.0, 0.0, false, "High Originality (> 85%)"));
-        rubricRuleRepository.save(new RubricRule(assignId, 15.0, 40.0, 15.0, false, "Moderate Paraphrasing (60% - 85%)"));
-        rubricRuleRepository.save(new RubricRule(assignId, 40.0, 60.0, 25.0, false, "Adversarial Evasion (Homoglyphs / Hidden Whitespace)"));
-        rubricRuleRepository.save(new RubricRule(assignId, 60.0, 100.0, 50.0, true, "Direct Collusion / Plagiarism (< 60%)"));
-        if (!assignId.equals(1L)) {
-            rubricRuleRepository.save(new RubricRule(1L, 0.0, 15.0, 0.0, false, "High Originality (> 85%)"));
-            rubricRuleRepository.save(new RubricRule(1L, 15.0, 40.0, 15.0, false, "Moderate Paraphrasing (60% - 85%)"));
-            rubricRuleRepository.save(new RubricRule(1L, 40.0, 60.0, 25.0, false, "Adversarial Evasion (Homoglyphs / Hidden Whitespace)"));
-            rubricRuleRepository.save(new RubricRule(1L, 60.0, 100.0, 50.0, true, "Direct Collusion / Plagiarism (< 60%)"));
-        }
-
-        // 4. Seed Mock Submissions for the 5 Students
-
-        // Student 1: Arjun Patel (Clean pass / Verified Ledger)
         String codeArjun = "# Raft Consensus Implementation\n" +
                 "# Author: Arjun Patel (arjun.p@cs.university.edu)\n" +
                 "import time, random\n\n" +
@@ -88,17 +143,8 @@ public class DataInitializer implements CommandLineRunner {
                 "                votes += 1\n" +
                 "        if votes > len(self.peers) // 2:\n" +
                 "            self.state = 'LEADER'\n";
+        seed(assignment, "Arjun Patel", "arjun.p@cs.university.edu", DEMO_STUDENT_FILE, codeArjun);
 
-        Submission sub1 = new Submission(assignment.getId(), "Arjun Patel", "arjun.p@cs.university.edu", "raft_consensus_patel.py", codeArjun);
-        sub1.setSimilarityScore(6.2);
-        sub1.setFinalMarks(98.0);
-        sub1.setStatus("EVALUATED");
-        sub1.setPenaltyReason("Clean Pass (Verified Ledger)");
-        submissionRepository.save(sub1);
-        auditLedgerService.sealSubmission(sub1);
-        submissionRepository.save(sub1);
-
-        // Student 2: Rohan Gupta (Collusion with Arjun Patel)
         String codeRohan = "# Raft Consensus Implementation\n" +
                 "# Author: Rohan Gupta (rohan.g@cs.university.edu)\n" +
                 "import time, random\n\n" +
@@ -121,17 +167,8 @@ public class DataInitializer implements CommandLineRunner {
                 "                votes += 1\n" +
                 "        if votes > len(self.peers) // 2:\n" +
                 "            self.state = 'LEADER'\n";
+        seed(assignment, "Rohan Gupta", "rohan.g@cs.university.edu", "raft_submission_gupta.py", codeRohan);
 
-        Submission sub2 = new Submission(assignment.getId(), "Rohan Gupta", "rohan.g@cs.university.edu", "raft_submission_gupta.py", codeRohan);
-        sub2.setSimilarityScore(84.6);
-        sub2.setFinalMarks(45.0);
-        sub2.setStatus("FLAGGED_FOR_REVIEW");
-        sub2.setPenaltyReason("82% Collusion with Arjun Patel (Section 2)");
-        submissionRepository.save(sub2);
-        auditLedgerService.sealSubmission(sub2);
-        submissionRepository.save(sub2);
-
-        // Student 3: Elena Rostova (Adversarial homoglyphs evasion)
         String codeElena = "# Raft Cluster Invariants\n" +
                 "# Author: Elena Rostova (elena.r@cs.university.edu)\n" +
                 "# Thіѕ іѕ а dіѕtrіbutеd соnѕеnѕuѕ mесhаnіѕm wіth hоmоglурhѕ\n" +
@@ -142,17 +179,8 @@ public class DataInitializer implements CommandLineRunner {
                 "        self.log_entries = []\n" +
                 "    def sync_log(self, entries):\n" +
                 "        self.log_entries.extend(entries)\n";
+        seed(assignment, "Elena Rostova", "elena.r@cs.university.edu", "raft_elena_final.py", codeElena);
 
-        Submission sub3 = new Submission(assignment.getId(), "Elena Rostova", "elena.r@cs.university.edu", "raft_elena_final.py", codeElena);
-        sub3.setSimilarityScore(12.0);
-        sub3.setFinalMarks(72.0);
-        sub3.setStatus("FLAGGED_FOR_REVIEW");
-        sub3.setPenaltyReason("14 Cyrillic Homoglyphs Neutralized");
-        submissionRepository.save(sub3);
-        auditLedgerService.sealSubmission(sub3);
-        submissionRepository.save(sub3);
-
-        // Student 4: David Chen (Synthetic AI generated text)
         String codeDavid = "# Consensus Mechanism Overview\n" +
                 "# Author: David Chen (david.c@cs.university.edu)\n" +
                 "# In distributed computing, consensus protocols represent pivotal mechanisms.\n" +
@@ -162,17 +190,8 @@ public class DataInitializer implements CommandLineRunner {
                 "    for node in cluster:\n" +
                 "        node.append_entries(payload)\n" +
                 "    return True\n";
+        seed(assignment, "David Chen", "david.c@cs.university.edu", "consensus_david.py", codeDavid);
 
-        Submission sub4 = new Submission(assignment.getId(), "David Chen", "david.c@cs.university.edu", "consensus_david.py", codeDavid);
-        sub4.setSimilarityScore(78.0);
-        sub4.setFinalMarks(30.0);
-        sub4.setStatus("FLAGGED_FOR_REVIEW");
-        sub4.setPenaltyReason("Synthetic AI Perplexity < 15");
-        submissionRepository.save(sub4);
-        auditLedgerService.sealSubmission(sub4);
-        submissionRepository.save(sub4);
-
-        // Student 5: Sarah Jenkins (Canonical AST / Clean Pass)
         String codeSarah = "# Formal Byzantine Fault Tolerant State Machine\n" +
                 "# Author: Sarah Jenkins (sarah.j@cs.university.edu)\n" +
                 "class ByzantineStateMachine:\n" +
@@ -183,16 +202,12 @@ public class DataInitializer implements CommandLineRunner {
                 "    def verify_quorum(self, proofs):\n" +
                 "        valid_count = sum(1 for p in proofs if p.is_valid())\n" +
                 "        return valid_count >= 2 * (self.quorum_size // 3) + 1\n";
+        seed(assignment, "Sarah Jenkins", "sarah.j@cs.university.edu", "jenkins_raft_impl.py", codeSarah);
 
-        Submission sub5 = new Submission(assignment.getId(), "Sarah Jenkins", "sarah.j@cs.university.edu", "jenkins_raft_impl.py", codeSarah);
-        sub5.setSimilarityScore(2.1);
-        sub5.setFinalMarks(100.0);
-        sub5.setStatus("EVALUATED");
-        sub5.setPenaltyReason("Clean Pass (Canonical AST)");
-        submissionRepository.save(sub5);
-        auditLedgerService.sealSubmission(sub5);
-        submissionRepository.save(sub5);
+        log.info("Seeded demo classroom {} with 5 pending submissions", classroom.getId());
+    }
 
-        System.out.println(">>> [Veritas] Seeded enterprise classroom CS 401 with 5 student submissions: Arjun Patel, Rohan Gupta, Elena Rostova, David Chen, Sarah Jenkins.");
+    private void seed(Assignment assignment, String name, String email, String filename, String text) {
+        classroomService.createSubmission(assignment.getId(), name, email, filename, text, true, null);
     }
 }
