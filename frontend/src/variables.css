@@ -123,7 +123,7 @@
   --bg-nav: rgba(248, 249, 252, 0.85);
   --border-subtle: rgba(0, 0, 0, 0.08);
   --border-glass: rgba(0, 0, 0, 0.12);
-  --border-focus: rgba(109, 40, 217, 0.6);
+  --border-focus: rgba(13, 148, 136, 0.6);
   --input-bg: #ffffff;
   --input-border: rgba(0, 0, 0, 0.14);
   --text-primary: #0a0b10;
@@ -132,5 +132,5 @@
   --canvas-bg: #f8f9fc;
 
   --shadow-velvet: 0 10px 30px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
-  --shadow-card-hover: 0 16px 40px -8px rgba(0, 0, 0, 0.1), 0 0 0 1px rgba(109, 40, 217, 0.3);
+  --shadow-card-hover: 0 16px 40px -8px rgba(0, 0, 0, 0.1), 0 0 0 1px rgba(13, 148, 136, 0.3);
 }
