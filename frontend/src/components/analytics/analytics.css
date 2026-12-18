@@ -1,0 +1,56 @@
+/* Overview charts. Prefix: vz-. Color shows the UGC similarity level. Teal shows plain counts. */
+.vz-stats { grid-template-columns: repeat(4, 1fr); }
+.vz-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; }
+.vz-row > :only-child { grid-column: 1 / -1; }
+
+.vz-chart { padding-left: 34px; }
+.vz-plot { position: relative; margin-top: 8px; }
+.vz-grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--vx-line); }
+.vz-grid span { position: absolute; right: 100%; margin-right: 10px; transform: translateY(-50%); font-size: 12px; line-height: 1; color: var(--color-ash-gray); font-variant-numeric: tabular-nums; }
+.vz-bars { position: absolute; inset: 0; }
+.vz-band { position: absolute; top: 0; bottom: 0; display: flex; align-items: flex-end; justify-content: center; border-radius: 4px 4px 0 0; }
+.vz-band > span { width: calc(100% - 2px); max-width: 28px; min-height: 3px; border-radius: 4px 4px 0 0; }
+.vz-band[data-active] { background: color-mix(in srgb, var(--color-bone-white) 7%, transparent); }
+.vz-tip { position: absolute; z-index: 2; width: max-content; max-width: 220px; display: grid; gap: 1px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--vx-line); background: var(--vx-surface-2); font-size: 13px; line-height: 1.4; color: var(--color-silver-mist); pointer-events: none; box-shadow: 0 8px 24px rgba(0,0,0,.28); }
+.vz-tip strong { font-weight: 600; color: var(--color-bone-white); }
+
+/* The four levels share the axis of the histogram, so the widths are the real UGC ranges. */
+.vz-scale { position: relative; display: grid; grid-template-columns: 10fr 30fr 20fr 40fr; padding-bottom: 2px; }
+.vz-scale > div { display: grid; justify-items: center; gap: 24px; min-width: 0; padding: 0 1px; }
+.vz-scale i { display: block; width: 100%; height: 4px; }
+.vz-scale span { font-size: 13px; line-height: 1.3; white-space: nowrap; color: var(--color-silver-mist); } .vz-scale b { font-weight: 400; }
+.vz-scale em { position: absolute; top: 10px; transform: translateX(-50%); font-style: normal; font-size: 12px; line-height: 1; color: var(--color-ash-gray); font-variant-numeric: tabular-nums; }
+.vz-ends { display: flex; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--vx-line); font-size: 12px; color: var(--color-ash-gray); }
+
+.vz-data { margin-top: 16px; font-size: 13px; }
+.vz-data summary { width: max-content; padding: 10px 0; color: var(--color-silver-mist); cursor: pointer; }
+.vz-data summary:hover { color: var(--color-bone-white); }
+
+.vz-shares, .vz-pairs { list-style: none; margin: 0; padding: 0; }
+.vz-shares { display: grid; gap: 20px; }
+.vz-shares li { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 8px 12px; }
+.vz-share-name { font-size: 15px; } .vz-share-count { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.vz-shares small { margin-left: 8px; font-size: 13px; font-weight: 400; color: var(--color-ash-gray); }
+.vz-track { grid-column: 1 / -1; height: 6px; border-radius: 99px; background: var(--vx-line); overflow: hidden; }
+.vz-track > span { display: block; height: 100%; border-radius: inherit; }
+
+.vz-pairs li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px 16px; padding: 14px 0; border-top: 1px solid var(--vx-line); }
+.vz-pairs li:first-child { padding-top: 0; border-top: 0; } .vz-pairs li:last-child { padding-bottom: 0; }
+.vz-pair-names { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; } .vz-pair-score { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.vz-pairs small { margin-left: 8px; font-size: 13px; font-weight: 400; color: var(--color-ash-gray); }
+.vz-pairs .vx-meter { grid-column: 1 / -1; }
+
+.vz-title { min-width: 150px; }
+.vz-mean { display: grid; grid-template-columns: 6ch minmax(80px, 180px); align-items: center; gap: 12px; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 960px) { .vz-row { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 700px) {
+  .vz-stats { grid-template-columns: 1fr 1fr; }
+  .vz-chart { padding-left: 24px; }
+  .vz-scale b { display: none; }
+  .vz-pairs small { display: block; margin: 2px 0 0; }
+}
+/* Marks use steps that stay apart for color-blind readers. The shared text tones of levels 1 and 2 are too close in a bar. */
+.vz-page .vx-fill-high { background: #f97316; } .vz-page .vx-fill-danger { background: #e11d48; }
+[data-theme="light"] .vz-page .vx-fill-ok { background: #0f9f6e; } [data-theme="light"] .vz-page .vx-fill-warn { background: #b98a00; }
+[data-theme="light"] .vz-page .vx-fill-high { background: #b83a0a; } [data-theme="light"] .vz-page .vx-fill-danger { background: #7f1d3a; }
