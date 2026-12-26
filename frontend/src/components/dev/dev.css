@@ -1,0 +1,48 @@
+/* Developer tools. Prefix: dv-. Shared parts live in styles/portal.css. */
+:root:not([data-theme="light"]) .dv { color-scheme: dark; }
+.dv { display: grid; gap: 20px; min-width: 0; color: var(--color-bone-white); }
+.dv > * { min-width: 0; }
+.dv-lead { margin: 0; max-width: 72ch; font-size: 14px; line-height: 1.5; color: var(--color-silver-mist); }
+.dv h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.35; }
+
+.dv-grid { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 28px; align-items: start; }
+.dv-list { display: grid; gap: 14px; min-width: 0; }
+.dv-list > .vx-field:nth-child(2) { display: none; }
+.dv-list nav { max-height: 58vh; overflow-y: auto; display: grid; gap: 20px; align-content: start; padding: 2px 6px 2px 2px; }
+.dv-list nav h3 { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 0 10px 6px; }
+.dv-list nav h3 span { font-size: 12px; font-weight: 400; color: var(--color-ash-gray); }
+.dv-list nav button { width: 100%; display: flex; gap: 10px; align-items: baseline; padding: 8px 10px; border: 0; border-radius: var(--vx-r-md); background: none; color: var(--color-bone-white); font: 400 14px/1.35 var(--font-ppneuemontreal); text-align: left; cursor: pointer; }
+.dv-list nav button:hover { background: var(--vx-surface-2); }
+.dv-list nav button[aria-current] { background: color-mix(in srgb, var(--vx-info) 14%, transparent); }
+.dv-list nav button > span { min-width: 0; } .dv-list small { display: block; margin-top: 2px; font: 400 12px/1.4 var(--font-mono); color: var(--color-ash-gray); overflow-wrap: anywhere; }
+.dv :is(nav, .dv-history) button:focus-visible, .dv pre:focus-visible { outline: 2px solid var(--vx-info); outline-offset: -2px; }
+
+.dv-method { flex: none; width: 38px; font: 600 12px/1.4 var(--font-mono); }
+.dv-get { color: var(--vx-info); } .dv-post { color: var(--vx-warn); }
+.dv-work { display: grid; gap: 24px; min-width: 0; } .dv-work > * { min-width: 0; }
+.dv-request { display: grid; gap: 16px; } .dv-request > * { min-width: 0; }
+.dv-request h3 { font-size: 18px; }
+.dv-url { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; color: var(--color-silver-mist); }
+.dv-params { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 14px; }
+.dv .dv-code { font-family: var(--font-mono); font-size: 13px; line-height: 1.6; }
+.dv pre.dv-code { margin: 0; padding: 16px; max-height: 46vh; overflow: auto; border-radius: var(--vx-r-md); border: 1px solid var(--vx-line); background: var(--vx-surface-2); color: var(--color-bone-white); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dv-file { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 13px; overflow-wrap: anywhere; }
+.dv-file input { position: absolute; width: 1px; height: 1px; opacity: 0; } .dv-file label:focus-within { outline: 2px solid var(--vx-info); outline-offset: 2px; }
+.dv-idle { margin: 0; padding: 26px 20px; border: 1px dashed var(--vx-line); border-radius: var(--vx-r-md); font-size: 14px; color: var(--color-ash-gray); }
+.dv-response { display: grid; gap: 12px; } .dv-response > * { min-width: 0; } .dv-response p { margin: 0; font-size: 13px; }
+.dv-response-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; }
+.dv-response-head .vx-muted { flex: 1 1 200px; overflow-wrap: anywhere; }
+.dv-time { font-size: 13px; color: var(--color-silver-mist); white-space: nowrap; }
+.dv-history ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.dv-history button { width: 100%; min-height: 42px; display: flex; align-items: center; gap: 12px; padding: 6px 10px; border: 0; border-top: 1px solid var(--vx-line); background: none; color: var(--color-bone-white); font: 400 14px/1.4 var(--font-ppneuemontreal); text-align: left; cursor: pointer; }
+.dv-history button:hover, .dv-history button[aria-current] { background: var(--vx-surface-2); } .dv-history .vx-mono { flex: 1; min-width: 0; }
+
+.dv-health-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-bottom: 16px; font-size: 14px; color: var(--color-silver-mist); }
+.dv-health { list-style: none; margin: 0; padding: 0; }
+.dv-health li { display: grid; grid-template-columns: minmax(170px, 1fr) minmax(0, 2fr) auto minmax(96px, auto); gap: 6px 20px; align-items: center; justify-items: start; padding: 16px 0; border-top: 1px solid var(--vx-line); font-size: 14px; }
+.dv-health li > div { display: grid; gap: 3px; } .dv-health p { margin: 0; line-height: 1.5; color: var(--color-silver-mist); overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+  .dv-grid { grid-template-columns: minmax(0, 1fr); gap: 22px; } .dv-list nav { display: none; } .dv-list > .vx-field:nth-child(2) { display: grid; }
+  .dv-health li { grid-template-columns: 1fr auto; } .dv-health p { grid-column: 1 / -1; order: 3; } .dv-health .dv-time { grid-column: 1; order: 4; } .dv-health .vx-badge { grid-row: 1; grid-column: 2; }
+}
