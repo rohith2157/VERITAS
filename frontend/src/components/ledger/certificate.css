@@ -1,0 +1,35 @@
+/* The integrity report. The print copy is a direct child of body, so the page prints alone. */
+.fc-sheet { display: grid; gap: 22px; font-size: 14px; line-height: 1.5; color: var(--color-bone-white); }
+.fc-sheet > * { min-width: 0; }
+.fc-sheet h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.fc-sheet p { margin: 0; }
+.fc-intro { color: var(--color-silver-mist); max-width: 66ch; }
+.fc-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px 24px; margin: 0; }
+.fc-facts dt, .fc-leaves dt { font-size: 13px; color: var(--color-ash-gray); }
+.fc-facts dd, .fc-leaves dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.fc-section { padding-top: 18px; border-top: 1px solid var(--vx-line); }
+.fc-score { display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap; margin-bottom: 8px; }
+.fc-score strong { font-size: 34px; font-weight: 400; letter-spacing: -.03em; line-height: 1; font-variant-numeric: tabular-nums; }
+.fc-note { font-size: 13px; color: var(--color-ash-gray); max-width: 72ch; }
+.fc-leaves { display: grid; gap: 10px; margin: 12px 0 0; }
+.fc-leaves dd { font-size: 12px; }
+.fc-print { display: none; }
+
+@media print {
+  @page { size: A4; margin: 14mm; }
+  html:has(.fc-print), html:has(.fc-print) body { background: #fff !important; height: auto !important; overflow: visible !important; }
+  body:has(> .fc-print) > *:not(.fc-print) { display: none !important; }
+  .fc-print {
+    display: block; position: static; background: #fff; color: #111;
+    --color-bone-white: #111; --color-silver-mist: #333; --color-ash-gray: #555; --vx-line: #bbb;
+    --vx-ok: #047857; --vx-warn: #92400e; --vx-high: #b4400b; --vx-danger: #b91c1c; --vx-info: #0f766e;
+  }
+  .fc-print, .fc-print * { text-shadow: none !important; }
+  .fc-print h2 { margin: 0 0 14px; font-size: 22px; font-weight: 600; color: #111; }
+  .fc-print .fc-sheet { gap: 12px; font-size: 11.5px; line-height: 1.4; }
+  .fc-print .fc-section { padding-top: 11px; break-inside: avoid; }
+  .fc-print .fc-score strong { font-size: 26px; }
+  .fc-print .fc-leaves { gap: 5px; margin-top: 7px; }
+  .fc-print .fc-leaves dd, .fc-print .fc-note, .fc-print .fc-facts dt, .fc-print .fc-leaves dt { font-size: 10px; }
+  .fc-print .vx-badge { border: 1px solid currentColor; background: none; }
+}
