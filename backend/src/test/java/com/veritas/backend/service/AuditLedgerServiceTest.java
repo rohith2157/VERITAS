@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -52,12 +53,71 @@ public class AuditLedgerServiceTest {
     }
 
     @Test
-    public void testGetRecentLedgerBlocksReturnsBlockChain() {
-        List<Map<String, Object>> blocks = ledgerService.getRecentLedgerBlocks();
+    public void testAnyOtherHashIsRejected() {
+        Submission sub = new Submission(1L, "Sarah Jenkins", "sarah.j@cs.university.edu", "byzantine.py", "class StateMachine: pass");
+        sub.setId(105L);
+        ledgerService.sealSubmission(sub);
+        String seal = sub.getLedgerHash();
 
-        assertNotNull(blocks);
-        assertEquals(4, blocks.size());
-        assertEquals(3142, blocks.get(0).get("height"));
+        for (String forged : List.of("0x", "0xdeadbeef", "0x" + "0".repeat(64), seal.toUpperCase(), seal + "0")) {
+            sub.setLedgerHash(forged);
+            Map<String, Object> integrity = ledgerService.verifyIntegrity(sub);
+            assertEquals(false, integrity.get("isCryptographicallyValid"), forged);
+            assertEquals(true, integrity.get("tamperDetected"), forged);
+        }
+    }
+
+    @Test
+    public void testEveryRecordFieldIsSealed() {
+        List<Consumer<Submission>> changes = List.of(
+                s -> s.setRawText(s.getRawText() + " "),
+                s -> s.setStudentName("Someone Else"),
+                s -> s.setSimilarityScore(1.0),
+                s -> s.setFinalMarks(100.0),
+                s -> s.setSubmittedAt(s.getSubmittedAt().minusDays(1)));
+        for (Consumer<Submission> change : changes) {
+            Submission sub = new Submission(1L, "Sarah Jenkins", null, "byzantine.py", "class StateMachine: pass");
+            sub.setId(105L);
+            ledgerService.sealSubmission(sub);
+            change.accept(sub);
+            assertEquals("TAMPERED", ledgerService.verifyIntegrity(sub).get("integrityStatus"));
+        }
+    }
+
+    @Test
+    public void testStylometryLeafDependsOnTheText() {
+        Submission a = new Submission(1L, "A", null, "a.txt", "One two three. One two three four five six seven.");
+        Submission b = new Submission(1L, "A", null, "a.txt", "Completely different words appear here. Yes.");
+        List<String> leavesA = (List<String>) ledgerService.generateSubmissionMerkleTree(a).get("leaves");
+        List<String> leavesB = (List<String>) ledgerService.generateSubmissionMerkleTree(b).get("leaves");
+        assertNotEquals(leavesA.get(2), leavesB.get(2));
+    }
+
+    @Test
+    public void testStylometryValues() {
+        // Words: a a b c. Sentences: 1 word and 3 words. Mean 2, standard deviation 1.
+        TextStylometry s = TextStylometry.of("a. A b c.");
+        assertEquals(4, s.words());
+        assertEquals(2, s.sentences());
+        assertEquals(0.75, s.typeTokenRatio(), 1e-9);
+        assertEquals(10_000.0 * (4 + 1 + 1 - 4) / 16, s.yulesK(), 1e-9);
+        assertEquals(0.5, s.burstiness(), 1e-9);
+        assertEquals(0, TextStylometry.of(" ").words());
+    }
+
+    @Test
+    public void testLegacySealIsNotReportedAsTampering() {
+        Submission sub = new Submission(1L, "Old Row", null, "old.txt", "old text");
+        sub.setId(9L);
+        sub.setLedgerHash("0x" + "ab".repeat(32));
+        sub.setAuditReportJson("{\"contentSha256\":\"0x" + ledgerService.calculateSha256("old text") + "\"}");
+        Map<String, Object> integrity = ledgerService.verifyIntegrity(sub);
+        assertEquals("LEGACY_SEAL", integrity.get("integrityStatus"));
+        assertEquals(false, integrity.get("isCryptographicallyValid"));
+        assertEquals(false, integrity.get("tamperDetected"));
+
+        sub.setRawText("changed text");
+        assertEquals("TAMPERED", ledgerService.verifyIntegrity(sub).get("integrityStatus"));
     }
 
     @Test

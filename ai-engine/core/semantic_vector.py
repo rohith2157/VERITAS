@@ -1,137 +1,186 @@
 """
-Veritas High-Dimensional Semantic Vectorization Module
-Implements Sentence-BERT (SBERT) embedding concepts with high-throughput optimizations:
-1. Subword / Character n-gram projection with Multi-Head Concept Alignment
-2. Dense Embedding Generation (384-dimensional semantic projection)
-3. NumPy-accelerated Cosine Semantic Overlap Quantification
-4. LRU In-Memory Embedding Cache with SHA-256 keys (O(1) retrieval)
-5. Batch Vector Inference for high-density document collections
-6. Transparent Model Versioning & Health Telemetry
+Veritas Text Vectorization Module
+
+Two modes exist, and every result names the mode that produced it:
+- "subword_hashing" (default): a 384-dimension hashed count of character 3-grams and
+  4-grams. It finds shared spelling and word stems. It does not understand meaning.
+- "sentence_transformers" (opt-in): a real sentence embedding model. Set the
+  environment variable VERITAS_SBERT_MODEL to a model with 384 dimensions, for example
+  "sentence-transformers/all-MiniLM-L6-v2". The first call loads the model.
+
+If the opt-in model cannot load, the module uses subword hashing and reports the reason.
 """
 
-import math
 import hashlib
+import logging
+import os
 import re
+import threading
 import time
-from typing import List, Dict, Any, Tuple, Optional
+from functools import lru_cache
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
 
+logger = logging.getLogger(__name__)
 
 EMBEDDING_DIM = 384
-MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
-MODEL_VERSION = "2.4.0-ENTERPRISE"
-ENGINE_MODE = "SBERT-ALIGNED_DENSE_PROJECTION_384D"
+SBERT_ENV_VAR = "VERITAS_SBERT_MODEL"
 
-# In-Memory LRU Cache for Embeddings
+MODE_HASHING = "subword_hashing"
+MODE_SBERT = "sentence_transformers"
+HASHING_MODEL_NAME = "subword-hashing-384"
+MODE_NOTES = {
+    MODE_HASHING: "Scores show shared words and word stems. No neural model runs, so a paraphrase with different words scores low.",
+    MODE_SBERT: "Scores come from a sentence embedding model and show similar meaning.",
+}
+
+# In-memory embedding cache. The oldest entries leave first.
 _EMBEDDING_CACHE: Dict[str, List[float]] = {}
 _CACHE_MAX_SIZE = 10000
 _CACHE_STATS = {"hits": 0, "misses": 0, "total_evals": 0}
+_CACHE_LOCK = threading.Lock()
 
-# Semantic Concept Taxonomy for High-Dimensional Alignment
-CONCEPT_CLUSTERS = {
-    # Distributed Systems & Consensus
-    0: {"consensus", "agreement", "agree", "values", "cluster", "node", "nodes", "partition", "partitions", "network"},
-    1: {"raft", "paxos", "leader", "election", "heartbeat", "follower", "candidate", "log", "replication", "safety"},
-    2: {"lock", "mutex", "distributed", "concurrency", "lease", "zookeeper", "etcd", "coordination", "datacenter"},
-    # Machine Learning & AI
-    3: {"neural", "network", "deep", "learning", "transformer", "attention", "sbert", "bert", "embeddings", "vector"},
-    4: {"plagiarism", "originality", "integrity", "copy", "similarity", "evasion", "homoglyph", "forensics"},
-    # Natural Science & General
-    5: {"photosynthesis", "plant", "chlorophyll", "glucose", "oxygen", "thylakoid", "cellular", "respiration"},
-}
+# Opt-in model state. The model loads one time, and a failed load is not repeated.
+_model: Any = None
+_model_name: Optional[str] = None
+_load_attempted = False
+_fallback_reason: Optional[str] = None
+_MODEL_LOCK = threading.Lock()
 
 
-def _extract_subwords(word: str) -> List[str]:
-    """Generates subword shingles for morpheme-level semantic representation."""
-    w = f"<{word.lower().strip()}>"
-    subwords = []
-    for n in (3, 4):
-        for i in range(len(w) - n + 1):
-            subwords.append(w[i:i+n])
-    return subwords
+def _get_sbert_model() -> Any:
+    """Returns the opt-in model, or None when subword hashing must be used."""
+    global _model, _model_name, _load_attempted, _fallback_reason
+    if _load_attempted:
+        return _model
+    name = os.environ.get(SBERT_ENV_VAR, "").strip()
+    if not name:
+        return None
+    with _MODEL_LOCK:
+        if _load_attempted:
+            return _model
+        try:
+            # Import here, because this package loads torch
+            from sentence_transformers import SentenceTransformer
+
+            model = SentenceTransformer(name)
+            dimension = model.get_sentence_embedding_dimension()
+            if dimension != EMBEDDING_DIM:
+                _fallback_reason = f"The model has {dimension} dimensions. The index needs {EMBEDDING_DIM}."
+            else:
+                _model, _model_name = model, name
+        except Exception as exc:
+            logger.exception("Could not load the sentence-transformers model")
+            _fallback_reason = f"The model could not load ({type(exc).__name__})."
+        _load_attempted = True
+        return _model
+
+
+def reset_embedding_engine() -> None:
+    """Clears the loaded model and the cache. The next call reads the environment again."""
+    global _model, _model_name, _load_attempted, _fallback_reason
+    with _MODEL_LOCK:
+        _model, _model_name, _load_attempted, _fallback_reason = None, None, False, None
+    with _CACHE_LOCK:
+        _EMBEDDING_CACHE.clear()
+
+
+def get_engine_mode() -> str:
+    """Returns the mode in use now. This call does not load a model."""
+    return MODE_SBERT if _model is not None else MODE_HASHING
 
 
 def get_embedding_engine_status() -> Dict[str, Any]:
-    """Returns runtime telemetry, model status, and cache efficiency metrics."""
+    """Returns the true engine mode and the cache counters. It does not load a model."""
     total = _CACHE_STATS["hits"] + _CACHE_STATS["misses"]
     hit_rate = round((_CACHE_STATS["hits"] / total) * 100.0, 2) if total > 0 else 0.0
+    mode = get_engine_mode()
+    requested = os.environ.get(SBERT_ENV_VAR, "").strip() or None
     return {
         "status": "OPERATIONAL",
-        "model_name": MODEL_NAME,
-        "model_version": MODEL_VERSION,
-        "engine_mode": ENGINE_MODE,
+        "model_name": _model_name or HASHING_MODEL_NAME,
+        "engine_mode": mode,
+        "mode_note": MODE_NOTES[mode],
+        "neural_model_active": mode == MODE_SBERT,
+        "requested_model": requested,
+        "model_load_pending": bool(requested) and not _load_attempted,
+        "fallback_reason": _fallback_reason,
         "embedding_dimension": EMBEDDING_DIM,
         "cache_entries": len(_EMBEDDING_CACHE),
         "cache_hit_rate_pct": hit_rate,
         "cache_hits": _CACHE_STATS["hits"],
         "cache_misses": _CACHE_STATS["misses"],
-        "numpy_acceleration": True
+        "numpy_acceleration": True,
     }
+
+
+def _extract_subwords(word: str) -> List[str]:
+    """Generates character 3-grams and 4-grams of a word, with edge markers."""
+    w = f"<{word.lower().strip()}>"
+    return [w[i : i + n] for n in (3, 4) for i in range(len(w) - n + 1)]
+
+
+@lru_cache(maxsize=20000)
+def _hash_word(word: str, dim: int) -> Tuple[Tuple[int, ...], Tuple[float, ...]]:
+    """Returns the vector positions and signs for the subwords of one word."""
+    positions, signs = [], []
+    for subword in _extract_subwords(word):
+        h = int.from_bytes(hashlib.md5(subword.encode("utf-8")).digest()[:8], "big")
+        # The sign uses a separate bit, so that unrelated collisions cancel out
+        signs.append(1.0 if h & 1 else -1.0)
+        positions.append((h >> 1) % dim)
+    return tuple(positions), tuple(signs)
+
+
+def _hash_embedding(sentence: str, dim: int) -> List[float]:
+    vec = np.zeros(dim, dtype=np.float32)
+    for token in re.findall(r"[\w-]+", sentence.lower()):
+        positions, signs = _hash_word(token, dim)
+        np.add.at(vec, list(positions), signs)
+    norm = float(np.linalg.norm(vec))
+    if norm > 0.0:
+        vec = vec / norm
+    return [round(float(x), 5) for x in vec]
 
 
 def generate_sentence_embedding(sentence: str, dim: int = EMBEDDING_DIM, use_cache: bool = True) -> List[float]:
     """
-    Generates an SBERT-aligned dense embedding using subwords and semantic concept projections.
-    Utilizes SHA-256 LRU cache for O(1) duplicate lookup.
+    Returns a unit vector for the text, from the mode in use. Blank text gives a
+    zero vector. A dimension other than 384 always uses subword hashing.
     """
     _CACHE_STATS["total_evals"] += 1
-
     if not sentence or not sentence.strip():
         return [0.0] * dim
 
-    cache_key = hashlib.sha256(f"{sentence.strip()}::{dim}".encode("utf-8")).hexdigest()
-    if use_cache and cache_key in _EMBEDDING_CACHE:
-        _CACHE_STATS["hits"] += 1
-        return _EMBEDDING_CACHE[cache_key]
-
-    _CACHE_STATS["misses"] += 1
-    tokens = re.findall(r'\b[a-zA-Z0-9_-]+\b', sentence.lower())
-    if not tokens:
-        return [0.0] * dim
-
-    vec = np.zeros(dim, dtype=np.float32)
-
-    # 1. Subword Projection (captures roots, morphology, and stems)
-    for t in tokens:
-        subwords = _extract_subwords(t)
-        for sw in subwords:
-            h = int(hashlib.md5(sw.encode('utf-8')).hexdigest(), 16)
-            idx = h % (dim - 64)
-            sign = 1.0 if (h & 1) else -1.0
-            vec[idx] += sign * 1.0
-
-    # 2. Semantic Concept Projections (last 64 dimensions)
-    for cluster_id, keywords in CONCEPT_CLUSTERS.items():
-        matched = any(k in tokens or any(k in t for t in tokens) for k in keywords)
-        if matched:
-            start_idx = (dim - 64) + (cluster_id * 8)
-            vec[start_idx : min(dim, start_idx + 8)] += 3.5
-
-    # 3. L2 Normalization to unit hypersphere
-    norm = np.linalg.norm(vec)
-    if norm > 0.0:
-        vec = vec / norm
-    else:
-        vec[0] = 1.0
-
-    result = [round(float(x), 5) for x in vec]
-
-    # Store in LRU cache
+    model = _get_sbert_model() if dim == EMBEDDING_DIM else None
+    mode = MODE_SBERT if model is not None else MODE_HASHING
+    cache_key = hashlib.sha256(f"{mode}::{dim}::{sentence.strip()}".encode("utf-8", "replace")).hexdigest()
     if use_cache:
-        if len(_EMBEDDING_CACHE) >= _CACHE_MAX_SIZE:
-            # Evict first 1000 oldest keys
-            keys_to_remove = list(_EMBEDDING_CACHE.keys())[:1000]
-            for k in keys_to_remove:
-                _EMBEDDING_CACHE.pop(k, None)
-        _EMBEDDING_CACHE[cache_key] = result
+        cached = _EMBEDDING_CACHE.get(cache_key)
+        if cached is not None:
+            _CACHE_STATS["hits"] += 1
+            return cached
+    _CACHE_STATS["misses"] += 1
 
+    if model is not None:
+        # An error here goes to the caller. A hashed vector in the same index would be wrong.
+        encoded = model.encode(sentence, normalize_embeddings=True)
+        result = [round(float(x), 5) for x in encoded]
+    else:
+        result = _hash_embedding(sentence, dim)
+
+    if use_cache:
+        with _CACHE_LOCK:
+            if len(_EMBEDDING_CACHE) >= _CACHE_MAX_SIZE:
+                for key in list(_EMBEDDING_CACHE)[:1000]:
+                    _EMBEDDING_CACHE.pop(key, None)
+            _EMBEDDING_CACHE[cache_key] = result
     return result
 
 
 def generate_batch_embeddings(texts: List[str], dim: int = EMBEDDING_DIM) -> List[List[float]]:
-    """
-    Batch embedding generation for high-density document collections.
-    """
+    """Returns one embedding for each text."""
     return [generate_sentence_embedding(t, dim=dim) for t in texts]
 
 
@@ -154,9 +203,14 @@ def compute_cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
         return 0.0
 
     cos_sim = float(np.dot(a, b) / (norm_a * norm_b))
-    cos_sim = max(-1.0, min(1.0, cos_sim))
-    percent = max(0.0, cos_sim) * 100.0
-    return round(percent, 2)
+    return round(max(0.0, min(1.0, cos_sim)) * 100.0, 2)
+
+
+def _classify_alignment(similarity: float, mode: str) -> str:
+    """Names the kind of evidence. Hashing cannot find a paraphrase, so it must not say so."""
+    if mode == MODE_SBERT:
+        return "PARAPHRASED_SYNTACTIC_CLONE" if similarity >= 80.0 else "CONCEPTUAL_OVERLAP"
+    return "NEAR_IDENTICAL_WORDING" if similarity >= 80.0 else "SHARED_WORDING"
 
 
 def semantic_document_compare(
@@ -165,59 +219,41 @@ def semantic_document_compare(
     lexical_winnowing_score: float = 0.0
 ) -> Dict[str, Any]:
     """
-    Performs full high-dimensional semantic analysis across Document A and Document B.
-    Calculates sentence-level alignment, dense document embeddings, and hybrid similarity.
+    Compares two documents with the vector mode in use. Returns the document score,
+    the best matching sentence pairs, and a weighted mix with the lexical score.
     """
     start_time = time.perf_counter()
     sentences_a = [s.strip() for s in re.split(r'[.!?]+', text_a) if len(s.strip()) > 5]
     sentences_b = [s.strip() for s in re.split(r'[.!?]+', text_b) if len(s.strip()) > 5]
 
-    if not sentences_a or not sentences_b:
-        return {
-            "semantic_cosine_score": 0.0,
-            "hybrid_plagiarism_score": lexical_winnowing_score,
-            "sentence_alignments": [],
-            "vector_dimension": EMBEDDING_DIM,
-            "model_architecture": f"{MODEL_NAME} ({ENGINE_MODE})",
-            "latency_ms": 0.0
-        }
-
-    # Generate document-level vectors
-    doc_vec_a = generate_sentence_embedding(text_a)
-    doc_vec_b = generate_sentence_embedding(text_b)
-    overall_cosine = compute_cosine_similarity(doc_vec_a, doc_vec_b)
-
-    # Sentence-level semantic alignment
+    overall_cosine = 0.0
     alignments = []
-    vecs_b = [generate_sentence_embedding(sb) for sb in sentences_b]
+    if sentences_a and sentences_b:
+        overall_cosine = compute_cosine_similarity(
+            generate_sentence_embedding(text_a), generate_sentence_embedding(text_b)
+        )
+        matrix_b = np.array(generate_batch_embeddings(sentences_b), dtype=np.float32)
+        mode = get_engine_mode()
+        for idx_a, sa in enumerate(sentences_a):
+            similarities = matrix_b @ np.array(generate_sentence_embedding(sa), dtype=np.float32)
+            idx_b = int(np.argmax(similarities))
+            best_sim = round(min(1.0, float(similarities[idx_b])) * 100.0, 2)
+            if best_sim >= 60.0:
+                alignments.append({
+                    "sentence_a_index": idx_a,
+                    "sentence_a": sa,
+                    "sentence_b_index": idx_b,
+                    "sentence_b": sentences_b[idx_b],
+                    "cosine_similarity": best_sim,
+                    "classification": _classify_alignment(best_sim, mode),
+                })
 
-    for idx_a, sa in enumerate(sentences_a):
-        va = generate_sentence_embedding(sa)
-        best_match = None
-        best_sim = -1.0
-        best_idx_b = -1
-
-        for idx_b, (sb, vb) in enumerate(zip(sentences_b, vecs_b)):
-            sim = compute_cosine_similarity(va, vb)
-            if sim > best_sim:
-                best_sim = sim
-                best_match = sb
-                best_idx_b = idx_b
-
-        if best_sim >= 60.0:
-            alignments.append({
-                "sentence_a_index": idx_a,
-                "sentence_a": sa,
-                "sentence_b_index": best_idx_b,
-                "sentence_b": best_match,
-                "cosine_similarity": best_sim,
-                "classification": "PARAPHRASED_SYNTACTIC_CLONE" if best_sim >= 80.0 else "CONCEPTUAL_OVERLAP"
-            })
-
-    # Hybrid Similarity Formula
-    hybrid_score = round((overall_cosine * 0.55) + (lexical_winnowing_score * 0.45), 2)
-    elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-
+    mode = get_engine_mode()
+    comparable = bool(sentences_a and sentences_b)
+    hybrid_score = (
+        round((overall_cosine * 0.55) + (lexical_winnowing_score * 0.45), 2)
+        if comparable else lexical_winnowing_score
+    )
     return {
         "semantic_cosine_score": overall_cosine,
         "lexical_winnowing_score": lexical_winnowing_score,
@@ -225,6 +261,10 @@ def semantic_document_compare(
         "aligned_sentence_pairs_count": len(alignments),
         "sentence_alignments": alignments[:10],
         "vector_dimension": EMBEDDING_DIM,
-        "model_architecture": f"{MODEL_NAME} ({ENGINE_MODE})",
-        "latency_ms": round(elapsed_ms, 2)
+        "engine_mode": mode,
+        "mode_note": MODE_NOTES[mode],
+        "neural_model_active": mode == MODE_SBERT,
+        "model_architecture": _model_name or HASHING_MODEL_NAME,
+        "evidence_note": None if comparable else "One text has no complete sentence, so no vector comparison was made.",
+        "latency_ms": round((time.perf_counter() - start_time) * 1000.0, 2)
     }

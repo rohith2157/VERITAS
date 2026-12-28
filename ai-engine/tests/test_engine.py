@@ -63,7 +63,7 @@ def test_evasion_detector_comprehensive():
     assert report["is_suspicious"] is True
     assert report["homoglyphs_detected_count"] >= 5
     assert report["zero_width_spaces_stripped_count"] >= 3
-    assert report["threat_level"] == "HIGH ADVERSARIAL EVASION INTENT"
+    assert report["threat_level"] == "SUSPICIOUS_CHARACTERS_FOUND"
     assert len(report["evasion_types_found"]) > 0
 
     elapsed = (time.perf_counter() - start) * 1000
@@ -336,7 +336,7 @@ def test_api_endpoint_contracts():
     assert homo_data["status"] == "success"
     assert homo_data["homoglyphs_detected_count"] == 4
     assert homo_data["zero_width_spaces_stripped_count"] == 1
-    assert homo_data["threat_level"] == "HIGH ADVERSARIAL EVASION INTENT"
+    assert homo_data["threat_level"] == "SUSPICIOUS_CHARACTERS_FOUND"
 
     # 6. AI Forensics endpoint
     ai_payload = {

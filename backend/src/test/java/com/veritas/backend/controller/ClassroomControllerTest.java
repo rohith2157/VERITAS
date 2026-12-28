@@ -1,62 +1,44 @@
 package com.veritas.backend.controller;
 
-import com.veritas.backend.service.ClassroomService;
-import org.junit.jupiter.api.BeforeEach;
+import com.veritas.backend.IntegrationTest;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.hamcrest.Matchers.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
-public class ClassroomControllerTest {
-
-    @Autowired
-    private ClassroomController classroomController;
-
-    @Autowired
-    private StudioController studioController;
-
-    private MockMvc mockMvcClassroom;
-    private MockMvc mockMvcStudio;
-
-    @BeforeEach
-    public void setup() {
-        this.mockMvcClassroom = MockMvcBuilders.standaloneSetup(classroomController).build();
-        this.mockMvcStudio = MockMvcBuilders.standaloneSetup(studioController).build();
-    }
+public class ClassroomControllerTest extends IntegrationTest {
 
     @Test
     public void testGetAllClassroomsReturnsSeededCourse() throws Exception {
-        mockMvcClassroom.perform(get("/api/classrooms"))
+        mvc.perform(get("/api/classrooms"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", not(empty())))
-                .andExpect(jsonPath("$[0].name", containsString("CS 401")));
+                .andExpect(jsonPath("$[0].name", containsString("CS 401")))
+                .andExpect(jsonPath("$[0].demo", is(true)))
+                .andExpect(jsonPath("$[0].studentCount", is(5)))
+                .andExpect(jsonPath("$[0].activeAssignmentsCount", is(1)));
     }
 
     @Test
     public void testGetAssignmentsAndSubmissionsContract() throws Exception {
         // 1. Verify assignments list
-        mockMvcClassroom.perform(get("/api/classrooms/1/assignments"))
+        mvc.perform(get("/api/classrooms/1/assignments"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", not(empty())))
                 .andExpect(jsonPath("$[0].title", containsString("Assignment 3")));
 
         // 2. Verify assignment details
-        mockMvcClassroom.perform(get("/api/classrooms/assignments/1"))
+        mvc.perform(get("/api/classrooms/assignments/1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.assignment.id", is(1)))
                 .andExpect(jsonPath("$.rubrics", not(empty())))
                 .andExpect(jsonPath("$.submissions_count", greaterThanOrEqualTo(5)));
 
         // 3. Verify submissions list contains the 5 seeded students
-        mockMvcClassroom.perform(get("/api/classrooms/assignments/1/submissions"))
+        mvc.perform(get("/api/classrooms/assignments/1/submissions").header("Authorization", bearer("faculty")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(5))))
                 .andExpect(jsonPath("$[*].studentName", hasItems("Arjun Patel", "Rohan Gupta", "Elena Rostova", "David Chen", "Sarah Jenkins")));
@@ -65,13 +47,14 @@ public class ClassroomControllerTest {
     @Test
     public void testLedgerBlocksAndVerificationEndpoints() throws Exception {
         // 1. Verify ledger blocks
-        mockMvcClassroom.perform(get("/api/classrooms/ledger/blocks"))
+        mvc.perform(get("/api/classrooms/ledger/blocks").header("Authorization", bearer("faculty")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(4))))
-                .andExpect(jsonPath("$[0].height", greaterThanOrEqualTo(3140)));
+                .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(5))))
+                .andExpect(jsonPath("$[0].height", greaterThanOrEqualTo(5)))
+                .andExpect(jsonPath("$[*].validator", everyItem(containsString("single instance"))));
 
         // 2. Verify submission SHA-256 seal
-        mockMvcClassroom.perform(get("/api/classrooms/submissions/1/ledger"))
+        mvc.perform(get("/api/classrooms/submissions/1/ledger").header("Authorization", bearer("faculty")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.isCryptographicallyValid", is(true)))
                 .andExpect(jsonPath("$.tamperDetected", is(false)));
@@ -80,7 +63,7 @@ public class ClassroomControllerTest {
     @Test
     public void testStudioHealthAndComparisonEndpoints() throws Exception {
         // 1. Health check
-        mockMvcStudio.perform(get("/api/studio/health"))
+        mvc.perform(get("/api/studio/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status", is("UP")))
                 .andExpect(jsonPath("$.gateway", containsString("Veritas")));
@@ -95,11 +78,19 @@ public class ClassroomControllerTest {
                 }
                 """;
 
-        mockMvcStudio.perform(post("/api/studio/compare-1to1")
+        mvc.perform(post("/api/studio/compare-1to1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(jsonPayload))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status", is("success")))
-                .andExpect(jsonPath("$.similarity_percentage", greaterThan(0.0)));
+                .andExpect(jsonPath("$.similarity_percentage", is(100.0)))
+                .andExpect(jsonPath("$.degraded", is(true)))
+                .andExpect(jsonPath("$.degradedReason", containsString("not reachable")));
+
+        // 3. AI forensics has no fallback
+        mvc.perform(post("/api/studio/ai-forensics").contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"Some text\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail", containsString("not reachable")));
     }
 }

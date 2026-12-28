@@ -1,260 +1,186 @@
-# VERITAS — Universal Document Originality & Classroom Integrity Platform
+# Veritas
 
-[![Release](https://img.shields.io/badge/Release-v1.0--Production--Ready-15846e?style=for-the-badge&logo=shield)](https://github.com/rohith2157/VERITAS)
-[![React 19](https://img.shields.io/badge/Frontend-React%2019%20%7C%20Vite%208-8052ff?style=for-the-badge&logo=react)](https://react.dev/)
-[![Spring Boot 3](https://img.shields.io/badge/Backend-Spring%20Boot%203%20%7C%20Java%2021%20LTS-6db33f?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
-[![Python 3.13](https://img.shields.io/badge/AI%20Engine-FastAPI%20%7C%20FAISS%20%7C%20SBERT-009688?style=for-the-badge&logo=fastapi)](https://fastapi.tiangolo.com/)
-[![PostgreSQL 18](https://img.shields.io/badge/Database-PostgreSQL%2018%20Graph%20CTE-336791?style=for-the-badge&logo=postgresql)](https://www.postgresql.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-ffb829?style=for-the-badge)](LICENSE)
+Veritas helps teachers check student work for shared text, shared code, and unusual writing patterns.
+It shows the matching passages and the evidence behind each score. A person makes the decision.
 
-An enterprise-grade document originality, code clone detection, and academic forensics platform. Built on a distributed microservice topology, Veritas replaces probabilistic guesswork with deterministic, cryptographically proven integrity.
+## What it does
 
----
+**Studio**
 
-## 🏛️ System Architecture Topology
+| Tool | What it does |
+| :-- | :-- |
+| Compare | Finds shared passages in two documents and marks them side by side. It can leave out quotations and the bibliography. |
+| Matrix | Compares each document in a group with all the others. |
+| Report | Puts the checks for one document into one report that you can print. |
+| Citations | Checks the citations in a text against its reference list. |
+| Code | Compares program structure, so renamed variables do not hide a copy. It uses syntax trees for Python and Java, and tokens for JavaScript, C, and C++. |
+| Style | Measures writing style and compares it with other text by the same author. |
 
-Veritas operates across four decoupled, high-performance tiers designed for sub-second processing and cryptographic auditability:
+The engine reads PDF, Word (`.docx`), text, and source code files, up to 15 MB each.
+Before a comparison, it replaces look-alike letters and removes invisible characters that can hide a copy.
 
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                   React 19 Void Client (Port 5173)                     │
-│  Landing Page (WebGL 3D) | Universal Studio (6 Tabs) | Classroom Queue │
-└───────────────────┬────────────────────────────────┬───────────────────┘
-                    │                                │
-                    ▼                                ▼
-┌──────────────────────────────────────┐  ┌──────────────────────────────┐
-│  Spring Boot 3 Gateway (Port 8080)   │  │ Python AI Engine (Port 8000) │
-│  - Java 21 LTS                       │  │ - Karp-Rabin Winnowing       │
-│  - SHA-256 Merkle Tree Ledger        │◄─┤ - AST Code Clone Normalizer  │
-│  - UGC 2018 Statutory Classifier     │  │ - FAISS SDMA Vector Search   │
-│  - Intelligent H2 / Postgres Fallback│  │ - SBERT Semantic Embeddings  │
-└───────────────────┬──────────────────┘  └──────────────────────────────┘
-                    │
-                    ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│             PostgreSQL 18 Graph & Relational Cluster (Port 2157)        │
-│  - Relational: users, classrooms, assignments, submissions             │
-│  - Graph: graph_nodes, graph_edges                                     │
-│  - Recursive CTE: view_collusion_chains (Patient Zero attribution)     │
-└────────────────────────────────────────────────────────────────────────┘
-```
+**Classroom**
 
----
+- Faculty create classrooms, assignments, and rubrics. Students submit work with or without an account.
+- Faculty upload a ZIP file with up to 200 submissions (50 MB in total, 10 MB for each file).
+- An evaluation compares up to 300 submissions of one assignment and applies the rubric.
+- Faculty confirm or dismiss a result, or ask for more information. A dismissed result removes the deduction.
+- Faculty export the results as CSV and erase the content of a submission.
 
-## 🔬 Core Forensic Capabilities
+**Hash records**
 
-### 1. Karp-Rabin Document Winnowing
-* **Guarantee:** Guarantees detection of any verbatim text match $\ge (w + k - 1)$ characters ($k=25$, $w=150$).
-* **Precision Offset Tracking:** Generates character-span coordinates `(start_char, end_char)` for synchronized dual-pane line offset highlighting.
-* **Exclusions:** Automatically strips pre-approved quotations and academic bibliographies before fingerprint calculation.
+The gateway seals each submission with a SHA-256 Merkle root when it arrives, and again after an evaluation.
+The page shows whether the stored text still matches its seal.
 
-### 2. Adversarial Text Evasion Neutralizer
-* **Cyrillic & Greek Homoglyph Detection:** Neutralizes 27 common typographic substitution exploits (e.g. Cyrillic `а` U+0430 for Latin `a`) that break traditional ASCII matching.
-* **Zero-Width Unicode Stripper:** Purges 8 invisible formatting marks (`U+200B`, `U+200C`, `U+200D`, `U+FEFF`, `U+00AD`) used to fragment tokenizer shingles.
+**Overview**
 
-### 3. Syntax-Aware AST Code Clone Detection
-* **Multi-Language AST Parsers:** Genuine Python (`ast.NodeTransformer`) and Java (`javalang.parse`) Abstract Syntax Tree walkers.
-* **Canonical Token Mapping:** Maps identifiers, methods, classes, and formal parameters to standardized tokens (`VAR_1`, `FUNC_1`, `CLASS_1`), defeating variable renaming, comment removal, and loop reordering.
+The page shows counts and score ranges. Only faculty and auditors see the closest matches.
 
-### 4. Dense SBERT Semantic Vectorization & Real FAISS Indexing
-* **Semantic Embeddings:** Generates 384-dimensional dense semantic vectors using Sentence-BERT architectures.
-* **FAISS CPU IndexFlatIP:** Computes exact cosine similarity across high-density document collections.
-* **Slab-Based Dynamic Memory Allocation (SDMA):** $O(1)$ bitmap-based tombstone deletions avoid costly contiguous memory shifts.
-* **Multi-Tenant Isolation:** Provides partitioned index namespaces per institutional tenant.
+## Limits
 
-### 5. Stylometric Author Fingerprinting (Contract Cheating Defense)
-* **Yule's Characteristic $K$:** Measures lexical richness independent of document length:
-  $$K = 10^4 \cdot \frac{\left( \sum_{i=1}^{\infty} i^2 \cdot V_i \right) - N}{N^2}$$
-* **Subconscious Writeprints:** Evaluates 68 English function words, punctuation mark distributions, and sentence length burstiness against student historical baselines.
+Read these before you use a result.
 
-### 6. Binary SHA-256 Merkle Tree Ledger
-* **Evidentiary Sealing:** Generates an immutable 4-leaf Merkle tree for every verified submission:
-  * Leaf 0: Raw Source Text Hash
-  * Leaf 1: Canonical AST Structural Tokens Hash
-  * Leaf 2: Stylometric Feature Vector Hash
-  * Leaf 3: Institutional Telemetry & Timestamp Hash
-* **$O(\log N)$ Inclusion Proofs:** Enables independent external verification and instant tamper detection.
+- **A match is not proof of misconduct.** It shows that two texts share passages.
+- **Paraphrase:** the default comparison finds shared words, not shared meaning. It does not find most paraphrases.
+- **AI-writing score:** this is a heuristic with weights that people chose by hand. Nobody has measured its accuracy. Do not use it as proof.
+- **Sources:** Veritas compares only the documents that you give it. It does not search the web or a publication database.
+- **Hash records:** one server makes and keeps the seals. They can show a change to the text. They cannot stop an administrator who changes the text and the seal together. This is not a blockchain.
+- **Scanned pages:** text recognition needs Tesseract, `pytesseract`, and Pillow. Without them, the engine returns status 501.
+- **UGC 2018 levels:** these are for reference. The regulation excludes coursework, so classroom results name no penalty.
+- **DPDP Act 2023:** the engine has a small helper for consent and erasure records. It does not verify age, identity, or consent. It does not make an installation compliant.
+- **AI engine access:** the engine has no login. Do not open its port to the public without a control in front of it.
 
-### 7. Statutory Regulatory Compliance
-* **UGC 2018 Statutory Model:** Automated grading rules for Indian HEIs across Level 0 ($<10\%$), Level 1 ($10-40\%$), Level 2 ($40-60\%$), and Level 3 ($>60\%$) with Departmental Academic Integrity Panel (DAIP) workflows.
-* **DPDP Act 2023 Readiness:** Enforces minor age-gating ($<18$), verifiable parental consent tokens, and zero behavioral tracking.
+## How it is built
 
----
+| Part | Folder | Technology | Port |
+| :-- | :-- | :-- | :-- |
+| Frontend | `frontend` | React 19, Vite 8 | 5173 |
+| Gateway: accounts, classrooms, reviews, hash records | `backend` | Java 21, Spring Boot 4 | 8080 |
+| AI engine: comparison and text analysis | `ai-engine` | Python 3.13, FastAPI | 8000 |
+| Database | | PostgreSQL, or H2 in memory for development | 2157 by default |
 
-## 🖥️ Universal Studio & User Workflows
+The frontend sends `/api/v1` requests to the engine and other `/api` requests to the gateway.
+If the engine does not answer, the gateway uses a simpler word comparison and marks the result as degraded.
 
-Veritas features six dedicated forensic inspection views accessible through the portal:
+The engine finds matches with winnowing, which compares hashes of short word sequences.
+Its vector search is exact and runs on the CPU. By default, the vectors count character sequences and do not represent meaning.
+Install `sentence-transformers` and set `VERITAS_SBERT_MODEL` to use a real embedding model with 384 dimensions.
 
-| Investigation View | Technical Workflow | Institutional Benefit |
-| :--- | :--- | :--- |
-| **1-to-1 Diff Inspector** | Synchronized dual-pane scrolling with character-offset highlights | Visual side-by-side comparison with quotation/bibliography exclusion |
-| **NxN Cohort Matrix** | Pairwise class-wide similarity heatmaps | Instant detection of multi-student collusion rings and shared drafts |
-| **AI Writing Forensics** | Perplexity analysis, burstiness meters, and probability scoring | Exposes uniform-cadence synthetic LLM writing |
-| **AST Code Clone Inspector** | Structural syntax tree comparisons for Python and Java | Exposes plagiarism even when variable and function names are changed |
-| **Stylometry Writeprint** | Subconscious author baseline profiling with Yule's $K$ gauge | Detects contract cheating and ghostwriting |
-| **Merkle Ledger Explorer** | Interactive leaf tampering simulator and proof verifier | Cryptographic audit trail for academic ombudsman review |
+## Start it on Windows
 
----
+You need Python 3.13, Java 21, and Node.js 22.12 or later.
 
-## 🚀 Quickstart & Local Installation
+1. Install the packages. Do this one time.
 
-### Prerequisites
-* **Java 21 LTS** (`java --version`)
-* **Node.js v20+** (`node --version`)
-* **Python 3.11 or 3.13** (`python --version`)
-* **PostgreSQL 18** (Optional: Spring Boot includes an automated in-memory H2 fallback for zero-install evaluation)
+   ```powershell
+   git clone https://github.com/rohith2157/VERITAS.git
+   cd VERITAS\ai-engine
+   python -m venv venv
+   venv\Scripts\python -m pip install -r requirements.txt
+   cd ..\frontend
+   npm ci
+   cd ..
+   ```
 
-### 1-Click Cluster Launcher (Recommended)
-Clone the repository and launch all microservices in separate background processes:
-```powershell
-git clone https://github.com/rohith2157/VERITAS.git
-cd VERITAS
-.\start-services.ps1
-```
-*(Or double-click `start-all.bat` on Windows).*
+2. Start the services.
 
-### Individual Microservice Startup
+   ```powershell
+   .\start-services.ps1
+   ```
 
-#### 1. Python AI Engine (Port 8000)
+3. Open <http://127.0.0.1:5173>.
+
+4. Stop the services.
+
+   ```powershell
+   .\stop-services.ps1
+   ```
+
+You can also double-click `start-all.bat`.
+If PowerShell blocks the scripts, run `powershell -ExecutionPolicy Bypass -File .\start-services.ps1`.
+
+The start script stops with a message if a port is in use. For another frontend port, add `-FrontendPort 5174`.
+Logs go to `data\run`. The stop script stops only the processes that the start script recorded.
+
+## Start each service yourself
+
+Use one terminal for each service. These commands are for Linux and macOS.
+
 ```bash
+# AI engine. API documentation: http://127.0.0.1:8000/docs
 cd ai-engine
-python -m venv venv
-# Windows:
-.\venv\Scripts\activate
-# Linux/macOS:
-source venv/bin/activate
+python3 -m venv venv
+venv/bin/python -m pip install -r requirements.txt
+venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000
 
-pip install -r requirements.txt
-uvicorn main:app --host 127.0.0.1 --port 8000 --reload
-```
-*Health Check:* `http://localhost:8000/health`  
-*Interactive Swagger Docs:* `http://localhost:8000/docs`
-
-#### 2. Spring Boot 3 Enterprise Gateway (Port 8080)
-```bash
+# Gateway
 cd backend
-# Windows:
-.\mvnw.cmd spring-boot:run
-# Linux/macOS:
-./mvnw spring-boot:run
-```
-*Health Check:* `http://localhost:8080/api/studio/health`  
-*H2 Console (Dev mode):* `http://localhost:8080/h2-console`
+sh ./mvnw spring-boot:run
 
-#### 3. React 19 Client Shell (Port 5173)
-```bash
+# Frontend
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
-*Client Portal:* `http://localhost:5173`
 
----
+## Accounts
 
-## 🧪 Deterministic Verification Suite
+- In development, the sign-in window offers demo accounts. They use one demo classroom and cannot change real data.
+- Anyone can register as a student. A student reads only their own submissions.
+- Faculty and auditor registration needs the code in `VERITAS_FACULTY_CODE`. Without that variable, this registration is off.
 
-The platform adheres to aircraft-grade engineering standards (`/agentic-engineering`). Every component is independently verifiable via automated test suites:
+## Settings
+
+Set these as environment variables. Do not put their values in a file that git tracks.
+
+| Variable | Purpose |
+| :-- | :-- |
+| `DATABASE_URL` | PostgreSQL address from a hosting service. It has priority over the `VERITAS_DB_*` variables. |
+| `VERITAS_DB_URL` | PostgreSQL address for a local installation. |
+| `VERITAS_DB_USER` | Database user. |
+| `VERITAS_DB_PASSWORD` | Database password. It has no default. |
+| `VERITAS_FACULTY_CODE` | Code that a person needs to register as faculty or auditor. |
+| `VERITAS_DEMO_ENABLED` | Turns the demo accounts on in the `prod` profile. They are off there by default. |
+| `VERITAS_AI_ENGINE_URL` | Address of the engine, for the gateway. |
+| `VERITAS_SBERT_MODEL` | Optional embedding model, for the engine. |
+| `CORS_ALLOWED_ORIGINS` | Web addresses that can call the gateway and the engine. Set it in production. |
+| `SPRING_PROFILES_ACTIVE` | Set it to `prod` in production. |
+| `VITE_AI_ENGINE_URL`, `VITE_BACKEND_URL` | Service addresses for a frontend build that has no proxy. |
+
+**Without a database, the gateway keeps its data in memory. A restart removes all accounts and submissions.**
+The `prod` profile does not start without PostgreSQL.
+
+## Tests
 
 ```bash
-# 1. Python AI Engine (18 / 18 tests)
-cd ai-engine
-python -m pytest
+# AI engine, from ai-engine. Some tests draw images with Pillow.
+python -m pip install pillow
+python -m pytest -q tests
 
-# 2. Spring Boot Core (18 / 18 tests)
-cd backend
-.\mvnw.cmd test
+# Gateway, from backend. On Windows, use .\mvnw.cmd test
+sh ./mvnw test
 
-# 3. React Client Production Build (< 1.0s SLA)
-cd frontend
+# Frontend, from frontend
+npm run lint
 npm run build
-
-# 4. Live Multi-Service Integration Suite (8 / 8 endpoints)
-node scripts/verify_all_live_endpoints.cjs
 ```
 
----
+`scripts/qa/e2e_v2.py` tests the running application in Chrome. It needs `playwright` and the three services.
+It adds a test classroom and test accounts, so do not run it against a production server.
 
-## 📡 Production API Reference
-
-### 1. Document Extraction & Preprocessing
 ```bash
-curl -X POST http://localhost:8000/api/v1/extract-text \
-  -F "file=@sample_paper.pdf"
+python scripts/qa/e2e_v2.py
 ```
 
-### 2. 1-to-1 Document Winnowing Comparison
-```bash
-curl -X POST http://localhost:8080/api/studio/compare-1to1 \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text_a": "Raft is a consensus algorithm for distributed systems.",
-    "text_b": "Raft represents a consensus protocol across cluster nodes.",
-    "exclude_quotes": true,
-    "exclude_bibliography": true
-  }'
-```
+`.github/workflows/ci.yml` runs the engine tests, the gateway tests, and the frontend lint and build on GitHub.
+It does not run the browser test. `VERIFICATION_REPORT.md` holds the recorded results.
 
-### 3. SBERT Semantic Comparison
-```bash
-curl -X POST http://localhost:8000/api/v1/semantic/compare \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text_a": "Distributed lock management in cloud datacenters.",
-    "text_b": "Managing mutual exclusion leases across cloud cluster servers.",
-    "lexical_winnowing_score": 45.0
-  }'
-```
+## Deployment
 
-### 4. Merkle Proof Verification
-```bash
-curl -X POST http://localhost:8080/api/classrooms/ledger/merkle/verify \
-  -H "Content-Type: application/json" \
-  -d '{
-    "leafHash": "a1b2c3d4...",
-    "proof": [{"position": "right", "hash": "e5f6g7h8..."}],
-    "expectedRoot": "9f8e7d6c..."
-  }'
-```
+`render.yaml` describes the three services and a PostgreSQL database for Render.
+Set `VERITAS_FACULTY_CODE` in the Render dashboard. Without it, nobody can register as faculty.
+The file turns the demo accounts on. Set `VERITAS_DEMO_ENABLED` to `false` if you do not want them.
 
----
+## License
 
-## ☁️ Cloud Deployment (Render Blueprint)
-
-Veritas includes an Infrastructure-as-Code specification (`render.yaml`) configured for high-availability multi-service deployment in the Asia-Pacific (Singapore) region:
-
-```text
-              VERITAS PLATFORM
-                     │
-          ┌──────────┼──────────┐
-          ▼          ▼          ▼
-       React       Spring     FastAPI
-       Frontend    Backend    AI Engine
-          │          │          │
-          │          └────┬─────┘
-          │               │
-          │               ▼
-          │           PostgreSQL
-          │               │
-          └───────────────┘
-                     │
-               Public Website
-```
-
-To deploy your own cluster:
-1. Connect your GitHub fork to [Render.com](https://render.com).
-2. Create a new **Blueprint** and select `render.yaml`.
-3. Render automatically provisions the PostgreSQL database, builds the Spring Boot Docker container, installs Python dependencies, and publishes the React static site on global CDN.
-
----
-
-## 🎓 Academic Portfolio & Resume Citation
-
-> **VERITAS — Enterprise Academic Integrity & Document Forensics Platform**  
-> *Designed and built a distributed full-stack academic integrity platform using React 19, Spring Boot 3, Java 21 LTS, Python FastAPI, and PostgreSQL. Implemented Karp-Rabin winnowing fingerprinting, SBERT dense semantic vectorization, FAISS-based nearest neighbor search, multi-language AST code clone normalization (Python/Java), stylometric author profiling, cryptographic SHA-256 Merkle tree ledgers, and statutory UGC 2018 / DPDP Act 2023 compliance modules. Certified through 36+ automated unit/integration tests and cloud-deployed with zero-install self-healing fallbacks.*
-
----
-
-## 📄 License & Attribution
-
-Distributed under the **MIT License**. Created by Rohith and the Veritas Open Source Community.  
-For questions, partnerships, or academic deployment inquiries, please open an issue in the repository.
+This repository has no license file yet.

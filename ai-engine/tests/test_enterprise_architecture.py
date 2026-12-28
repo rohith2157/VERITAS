@@ -1,12 +1,12 @@
 """
 Comprehensive Test Suite for Veritas Enterprise Architecture Guide Implementations:
-1. SBERT Semantic Vectorization & Cosine Similarity
-2. FAISS IVF-Flat with SDMA Memory Manager (O(1) deletion)
-3. Stylometric Author Fingerprinting (Yule's K & Writeprint)
-4. OCR Document Capture Layer
-5. UGC 2018 Statutory Regulations & DAIP/IAIP Dossiers
-6. DPDP Act 2023 Age-Gating & Right to Erasure
-7. CodeBERT Bimodal AST Code Alignment
+1. Text vectors and cosine similarity
+2. In-memory vector index and deletion
+3. Writing style measures
+4. Document capture (OCR)
+5. UGC 2018 levels
+6. DPDP Act 2023 age check and erasure
+7. Code structure comparison
 """
 
 import pytest
@@ -28,19 +28,23 @@ from core.ast_code import compare_code_files
 client = TestClient(app)
 
 
-def test_sbert_vectorization_and_cosine():
+def test_text_vectors_rank_a_paraphrase_above_an_unrelated_text():
     text_a = "Distributed consensus algorithms ensure node clusters agree on state despite network partitions."
     text_b = "A cluster of network nodes utilizes consensus protocols to reach agreement on values across partitions."
-    
+    unrelated = "Photosynthesis in green plants turns sunlight, water, and carbon dioxide into glucose and oxygen."
+
     vec_a = generate_sentence_embedding(text_a, dim=384)
     vec_b = generate_sentence_embedding(text_b, dim=384)
-    
-    assert len(vec_a) == 384
-    assert len(vec_b) == 384
-    
-    sim = compute_cosine_similarity(vec_a, vec_b)
-    assert sim >= 70.0, f"Expected high semantic similarity for paraphrased Raft text, got {sim}%"
-    
+    vec_c = generate_sentence_embedding(unrelated, dim=384)
+    assert len(vec_a) == len(vec_b) == 384
+
+    # The old test asked for 70 or more. Only hardcoded lists of the demo topics gave that score.
+    # The default engine hashes subwords and no neural model runs, so a paraphrase scores about 52 here
+    # and an unrelated text scores about 0. The ranking is the honest promise, so the test checks the gap.
+    paraphrase = compute_cosine_similarity(vec_a, vec_b)
+    other = compute_cosine_similarity(vec_a, vec_c)
+    assert paraphrase >= other + 20.0, f"paraphrase {paraphrase}, unrelated {other}"
+
     # API Test
     resp = client.post("/api/v1/semantic/compare", json={
         "text_a": text_a,
@@ -119,84 +123,48 @@ def test_stylometric_writeprint_and_yules_k():
     assert len(anomaly["flags"]) > 0
 
 
-def test_ocr_document_capture():
-    resp = client.post("/api/v1/ocr/extract", json={
-        "filename": "scanned_homework_submission.png"
-    })
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["format"] == "RASTER_IMAGE_CAPTURE"
-    assert data["evasion_thwarted"] is True
-    assert len(data["extracted_text"]) > 0
+def test_ocr_never_returns_sample_text(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pytesseract", None)  # An import of None raises ImportError.
+    resp = client.post("/api/v1/ocr/extract", json={"filename": "scanned_homework_submission.png"})
+    assert resp.status_code == 501
+    assert "OCR engine" in resp.json()["detail"]
 
 
-def test_ugc_2018_statutory_compliance():
-    # Level 0 (up to 10%)
-    l0 = classify_ugc_2018_level(8.5, "STUDENT")
-    assert l0["ugc_level"] == "Level 0"
-    assert l0["severity"] == "CLEAN"
-    assert l0["regulatory_governance"]["formal_hearing_required"] is False
-    
-    # Level 1 (10% to 40%)
-    l1 = classify_ugc_2018_level(32.4, "STUDENT")
-    assert l1["ugc_level"] == "Level 1"
-    assert "revised manuscript" in l1["mandated_disciplinary_penalty"]
-    
-    # Level 2 (40% to 60%)
-    l2 = classify_ugc_2018_level(54.0, "STUDENT")
-    assert l2["ugc_level"] == "Level 2"
-    assert "1 year" in l2["mandated_disciplinary_penalty"]
-    
-    # Level 3 (Above 60%)
-    l3 = classify_ugc_2018_level(82.5, "STUDENT")
-    assert l3["ugc_level"] == "Level 3"
-    assert "cancelled" in l3["mandated_disciplinary_penalty"]
-    
-    # Test exclusions under Section 7 (Quotes and References)
-    text_with_quotes = (
-        "Here is student analysis. \"This is a direct cited quote from Lamport 1998.\" "
-        "More independent analysis. References: 1. Lamport Leslie Paxos Made Simple."
+def test_ugc_2018_levels():
+    for value, level, words in [
+        (8.5, "Level 0", "no penalty"), (32.4, "Level 1", "revised script"),
+        (54.0, "Level 2", "one year"), (82.5, "Level 3", "cancelled"),
+    ]:
+        result = classify_ugc_2018_level(value, "STUDENT")
+        assert result["ugc_level"] == level
+        assert words in result["penalty_in_regulation"]
+        assert "rests with the panel" in result["decision_status"]
+
+    filtered = apply_ugc_exclusions(
+        "Here is student analysis. \"This is a direct cited quote from Lamport 1998.\" More independent analysis.\n"
+        "References: 1. Lamport Leslie Paxos Made Simple."
     )
-    filtered = apply_ugc_exclusions(text_with_quotes)
-    assert filtered["excluded_segments_count"] >= 1
+    assert {s["type"] for s in filtered["excluded_segments"]} == {"ATTRIBUTED_QUOTATION", "REFERENCES"}
 
 
 def test_dpdp_act_2023_privacy_and_erasure():
-    # 1. Minor (<18) without consent -> REJECTED
-    minor_rejected = client.post("/api/v1/compliance/dpdp/consent", json={
-        "student_id": "STU-9901",
-        "age": 16,
-        "parental_consent_token": None
-    })
-    assert minor_rejected.status_code == 200
-    assert minor_rejected.json()["status"] == "CONSENT_REJECTED"
-    assert minor_rejected.json()["processing_permitted"] is False
-    
-    # 2. Minor (<18) with parental consent token -> ACCEPTED
-    minor_accepted = client.post("/api/v1/compliance/dpdp/consent", json={
-        "student_id": "STU-9901",
-        "age": 16,
-        "parental_consent_token": "TOKEN-PARENT-GUARDIAN-9901"
-    })
-    assert minor_accepted.status_code == 200
-    assert minor_accepted.json()["status"] == "CONSENT_VALIDATED"
-    assert minor_accepted.json()["processing_permitted"] is True
-    
-    # 3. Right to Erasure / Right to be Forgotten (Section 12)
-    # First index a doc
-    client.post("/api/v1/vector/index", json={
-        "doc_id": "DOC-ERASE-TEST-1",
-        "text": "Private student essay to be permanently forgotten under Section 12."
-    })
-    
-    erasure_resp = client.post("/api/v1/compliance/dpdp/erasure", json={
-        "student_id": "STU-9901",
-        "document_id": "DOC-ERASE-TEST-1"
-    })
-    assert erasure_resp.status_code == 200
-    erasure_data = erasure_resp.json()
-    assert erasure_data["status"] == "SUCCESSFULLY_ERASED"
-    assert "tombstone_hash" in erasure_data
+    minor = client.post("/api/v1/compliance/dpdp/consent", json={"student_id": "STU-9901", "age": 16})
+    assert minor.status_code == 200
+    assert minor.json()["status"] == "PARENTAL_CONSENT_REQUIRED"
+    assert minor.json()["processing_permitted"] is False
+
+    with_token = client.post("/api/v1/compliance/dpdp/consent", json={
+        "student_id": "STU-9901", "age": 16, "parental_consent_token": "TOKEN-PARENT-GUARDIAN-9901"
+    }).json()
+    assert with_token["status"] == "TOKEN_PROVIDED_NOT_VERIFIED"
+    assert with_token["parental_consent_verified"] is False
+
+    client.post("/api/v1/vector/index", json={"doc_id": "DOC-ERASE-TEST-1", "text": "Private student essay to remove."})
+    erased = client.post("/api/v1/compliance/dpdp/erasure", json={
+        "student_id": "STU-9901", "document_id": "DOC-ERASE-TEST-1"
+    }).json()
+    assert erased["status"] == "ERASED_FROM_INDEX"
+    assert erased["tombstone_hash"]
 
 
 def test_codebert_ast_bimodal_alignment():

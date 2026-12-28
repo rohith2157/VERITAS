@@ -50,41 +50,19 @@ public class RubricServiceTest {
     }
 
     @Test
-    public void testUgc2018Level0SafeHarbor() {
-        RubricService.Ugc2018Result res = rubricService.evaluateUgc2018(7.5);
-        assertEquals("Level 0", res.getLevel());
-        assertFalse(res.isRequiresTribunalHearing());
-        assertTrue(res.getStudentPenalty().contains("no formal penalty"));
-        assertTrue(res.getDaipRecommendation().contains("DISMISSED_NO_ACTION"));
-        assertEquals(4, res.getStatutoryExclusions().size());
+    public void testDefaultBandsHaveNoGapAndNoSharedEdge() {
+        List<RubricRule> rules = new java.util.ArrayList<>(rubricService.defaultRules(1L, 100.0));
+        java.util.Collections.reverse(rules); // The order must not matter.
+        double[][] expected = {{0, 100}, {14.99, 100}, {15, 85}, {39.99, 85}, {40, 75}, {59.99, 75}, {60, 0}, {100, 0}};
+        for (double[] e : expected) {
+            assertEquals(e[1], rubricService.evaluate(e[0], 100.0, rules).getFinalMarks(), "score " + e[0]);
+        }
+        assertEquals("EVALUATED", rubricService.evaluate(59.99, 100.0, rules).getStatus());
+        assertEquals("FLAGGED_FOR_REVIEW", rubricService.evaluate(60.0, 100.0, rules).getStatus());
     }
 
     @Test
-    public void testUgc2018Level1RevisionRequired() {
-        RubricService.Ugc2018Result res = rubricService.evaluateUgc2018(25.0);
-        assertEquals("Level 1", res.getLevel());
-        assertTrue(res.isRequiresTribunalHearing());
-        assertTrue(res.getStudentPenalty().contains("not exceeding 6 months"));
-        assertTrue(res.getFacultyPenalty().contains("withdraw the manuscript"));
-    }
-
-    @Test
-    public void testUgc2018Level2OneYearDebarment() {
-        RubricService.Ugc2018Result res = rubricService.evaluateUgc2018(52.0);
-        assertEquals("Level 2", res.getLevel());
-        assertTrue(res.isRequiresTribunalHearing());
-        assertTrue(res.getStudentPenalty().contains("strict period of one year"));
-        assertTrue(res.getFacultyPenalty().contains("denial of one annual increment"));
-    }
-
-    @Test
-    public void testUgc2018Level3PermanentExpulsion() {
-        RubricService.Ugc2018Result res = rubricService.evaluateUgc2018(84.0);
-        assertEquals("Level 3", res.getLevel());
-        assertTrue(res.isRequiresTribunalHearing());
-        assertTrue(res.getStudentPenalty().contains("permanently cancelled"));
-        assertTrue(res.getFacultyPenalty().contains("denial of two successive annual increments"));
-        assertTrue(res.getIaipRecommendation().contains("PROGRAMME_REGISTRATION_PERMANENTLY_CANCELLED"));
+    public void testDefaultDeductionsScaleWithMaxMarks() {
+        assertEquals(17.0, rubricService.evaluate(20.0, 20.0, rubricService.defaultRules(1L, 20.0)).getFinalMarks());
     }
 }
-

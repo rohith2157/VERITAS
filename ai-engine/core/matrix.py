@@ -7,9 +7,7 @@ original vs. copycat submitters based on submission timestamps.
 import time
 from datetime import datetime
 from typing import Dict, List, Optional
-from core.evasion import sanitize_and_audit
-from core.winnowing import generate_fingerprints, Fingerprint
-from core.similarity import get_color_tier
+from core.similarity import MIN_TOKENS, PreparedDocument, get_color_tier, score_documents
 
 
 
@@ -49,28 +47,20 @@ def compute_cohort_matrix(
         raw_text = doc.get("text", "")
         timestamp = doc.get("timestamp", None)
 
-        clean_text, audit = sanitize_and_audit(raw_text)
-        fps, tokens, exclusions = generate_fingerprints(
-            clean_text,
-            k=k,
-            w=w,
+        prepared = PreparedDocument(
+            raw_text,
+            doc_name,
             exclude_quotes=exclude_quotes,
             exclude_bibliography=exclude_bibliography,
         )
-
-        hashes = {fp.hash_val for fp in fps}
 
         processed_docs.append(
             {
                 "id": doc_id,
                 "name": doc_name,
-                "raw_text": raw_text,
                 "timestamp": timestamp,
-                "hashes": hashes,
-                "fps_count": len(fps),
-                "word_count": len(tokens),
-                "integrity": audit,
-                "exclusions": exclusions,
+                "prepared": prepared,
+                "word_count": len(prepared.tokens),
             }
         )
 
@@ -82,30 +72,17 @@ def compute_cohort_matrix(
     collusion_pairs = []
 
     for i in range(n):
-        hashes_i = processed_docs[i]["hashes"]
-        len_i = len(hashes_i)
-
-        for j in range(n):
-            if i == j:
-                matrix[i][j] = 100.0
-                continue
-
-            hashes_j = processed_docs[j]["hashes"]
-            if len_i == 0 or len(hashes_j) == 0:
-                matrix[i][j] = 0.0
-                continue
-
-            common = len(hashes_i.intersection(hashes_j))
-            # Containment of Doc I inside Doc J
-            containment = round((common / len_i) * 100, 2)
+        matrix[i][i] = 100.0
+        for j in range(i + 1, n):
+            scores = score_documents(processed_docs[i]["prepared"], processed_docs[j]["prepared"], k, w)
+            containment = round(scores["a_in_b"] * 100, 2)
+            reverse_containment = round(scores["b_in_a"] * 100, 2)
             matrix[i][j] = containment
+            matrix[j][i] = reverse_containment
 
-            # Only record pairs in upper triangle to avoid duplicate pairs
-            if i < j:
-                # Also compute mutual Jaccard
-                union_len = len(hashes_i.union(hashes_j))
-                jaccard = round((common / union_len * 100), 2) if union_len > 0 else 0.0
-                max_score = max(containment, round((common / len(hashes_j)) * 100, 2))
+            if scores["common"]:
+                jaccard = round(scores["jaccard"] * 100, 2)
+                max_score = max(containment, reverse_containment)
 
                 if max_score >= collusion_threshold:
                     # Determine probable original submitter if timestamps exist
@@ -113,8 +90,8 @@ def compute_cohort_matrix(
                     ts_j = processed_docs[j]["timestamp"]
                     suspected_origin = None
                     earlier_author = None
-                    direction = "Collusion pair"
-                    time_delta_minutes = 0
+                    direction = "Submission order is not known"
+                    time_delta_minutes = None
 
                     if ts_i and ts_j:
                         try:
@@ -124,16 +101,14 @@ def compute_cohort_matrix(
                             if dt_i <= dt_j:
                                 suspected_origin = processed_docs[i]["name"]
                                 earlier_author = f"{processed_docs[i]['id']} ({processed_docs[i]['name']})"
-                                direction = f"{processed_docs[j]['id']} likely derived from {processed_docs[i]['id']} (Patient Zero)"
+                                direction = f"{processed_docs[j]['id']} was submitted after {processed_docs[i]['id']} (Patient Zero). Order alone does not prove copying."
                             else:
                                 suspected_origin = processed_docs[j]["name"]
                                 earlier_author = f"{processed_docs[j]['id']} ({processed_docs[j]['name']})"
-                                direction = f"{processed_docs[i]['id']} likely derived from {processed_docs[j]['id']} (Patient Zero)"
+                                direction = f"{processed_docs[i]['id']} was submitted after {processed_docs[j]['id']} (Patient Zero). Order alone does not prove copying."
                         except Exception:
                             suspected_origin = processed_docs[i]["name"] if ts_i <= ts_j else processed_docs[j]["name"]
                             earlier_author = f"{processed_docs[i]['id']} ({processed_docs[i]['name']})" if ts_i <= ts_j else f"{processed_docs[j]['id']} ({processed_docs[j]['name']})"
-                    else:
-                        earlier_author = f"{processed_docs[i]['id']} ({processed_docs[i]['name']})"
 
                     collusion_pairs.append(
                         {
@@ -155,12 +130,11 @@ def compute_cohort_matrix(
                             "similarity_score": max_score,
                             "jaccard_score": jaccard,
                             "containment_a_in_b": containment,
-                            "containment_b_in_a": round(
-                                (common / len(hashes_j)) * 100, 2
-                            ),
+                            "containment_b_in_a": reverse_containment,
                             "color_tier": get_color_tier(max_score),
                             "suspected_original_submitter": suspected_origin,
                             "time_delta_minutes": time_delta_minutes,
+                            "evidence": scores["evidence"],
                         }
                     )
 
@@ -238,6 +212,16 @@ def compute_cohort_matrix(
             "highest_similarity_pair": pairs[0] if pairs else None,
             "average_flagged_similarity": avg_collusion,
             "collusion_threshold_applied": collusion_threshold,
+            "low_evidence_documents": [
+                {
+                    "id": d["id"],
+                    "name": d["name"],
+                    "word_count": d["word_count"],
+                    "note": "This text is too short for a reliable comparison. A low score is not evidence of original work.",
+                }
+                for d in processed_docs
+                if d["word_count"] < max(k, MIN_TOKENS)
+            ],
         },
     }
 

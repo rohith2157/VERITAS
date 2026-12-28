@@ -60,6 +60,7 @@ public class Assignment {
     public void setPrompt(String prompt) { this.prompt = prompt; }
 
     public Double getMaxMarks() { return maxMarks; }
+    public double maxMarksOrDefault() { return maxMarks == null ? 100.0 : maxMarks; }
     public void setMaxMarks(Double maxMarks) { this.maxMarks = maxMarks; }
 
     public String getDueDate() { return dueDate; }

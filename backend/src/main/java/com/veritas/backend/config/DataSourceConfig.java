@@ -10,20 +10,23 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
 
 import javax.sql.DataSource;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.URI;
 import java.util.Arrays;
 
 /**
- * Enterprise Production DataSource configuration with Strict Production Integrity:
- * - In PRODUCTION profile ('prod'): STRICTLY connects to PostgreSQL (DATABASE_URL or localhost:2157).
- *   Refuses to start with an ephemeral in-memory database to prevent silent data loss.
- * - In DEVELOPMENT / TEST profiles: Gracefully falls back to embedded in-memory H2 database.
+ * Selects the database:
+ * 1. DATABASE_URL (Render) or SPRING_DATASOURCE_URL.
+ * 2. VERITAS_DB_URL, VERITAS_DB_USER, and VERITAS_DB_PASSWORD. The password has no default.
+ * 3. In-memory H2, in development only. The prod profile stops instead, so that no data is lost.
  */
 @Configuration
 public class DataSourceConfig {
 
     private static final Logger log = LoggerFactory.getLogger(DataSourceConfig.class);
+    private static final String DEFAULT_URL = "jdbc:postgresql://localhost:2157/veritasdb";
 
     private final Environment environment;
 
@@ -35,73 +38,86 @@ public class DataSourceConfig {
     @Primary
     public DataSource dataSource() {
         boolean isProdProfile = Arrays.asList(environment.getActiveProfiles()).contains("prod") ||
-                "prod".equalsIgnoreCase(System.getenv("SPRING_PROFILES_ACTIVE"));
+                "prod".equalsIgnoreCase(setting("SPRING_PROFILES_ACTIVE", ""));
 
-        String envDbUrl = System.getenv("DATABASE_URL");
-        if (envDbUrl == null || envDbUrl.isBlank()) {
-            envDbUrl = System.getenv("SPRING_DATASOURCE_URL");
+        // Tests set this property, so they never write to a developer database.
+        if (!isProdProfile && "h2".equalsIgnoreCase(environment.getProperty("veritas.database.mode"))) {
+            return embeddedH2();
         }
 
-        HikariConfig config = new HikariConfig();
+        String cloudUrl = setting("DATABASE_URL", setting("SPRING_DATASOURCE_URL", ""));
+        if (!cloudUrl.isEmpty()) {
+            log.info("Database: PostgreSQL from DATABASE_URL");
+            return postgres(cloudUrl, setting("SPRING_DATASOURCE_USERNAME", null), setting("SPRING_DATASOURCE_PASSWORD", null), 10_000);
+        }
 
-        if (envDbUrl != null && !envDbUrl.isBlank()) {
-            log.info(">>> [DATABASE ENGINE] Production DATABASE_URL DETECTED. Connecting to cloud PostgreSQL database...");
-            try {
-                String cleanUri = envDbUrl.startsWith("jdbc:") ? envDbUrl.substring(5) : envDbUrl;
-                java.net.URI dbUri = new java.net.URI(cleanUri);
-                String host = dbUri.getHost();
-                int port = dbUri.getPort() > 0 ? dbUri.getPort() : 5432;
-                String path = dbUri.getPath();
-                String jdbcUrl = "jdbc:postgresql://" + host + ":" + port + path;
-                config.setJdbcUrl(jdbcUrl);
-
-                String userInfo = dbUri.getUserInfo();
-                if (userInfo != null && userInfo.contains(":")) {
-                    String[] parts = userInfo.split(":", 2);
-                    config.setUsername(parts[0]);
-                    config.setPassword(parts[1]);
-                } else {
-                    String dbUser = System.getenv("SPRING_DATASOURCE_USERNAME");
-                    String dbPass = System.getenv("SPRING_DATASOURCE_PASSWORD");
-                    if (dbUser != null) config.setUsername(dbUser);
-                    if (dbPass != null) config.setPassword(dbPass);
-                }
-                config.setDriverClassName("org.postgresql.Driver");
-                config.setPoolName("VeritasCloudPostgreSqlPool");
-                config.setConnectionTimeout(10000);
-                config.setMaximumPoolSize(4);
-                config.setMinimumIdle(1);
-                return new HikariDataSource(config);
-            } catch (Exception e) {
-                if (isProdProfile) {
-                    throw new IllegalStateException("CRITICAL PRODUCTION DATABASE ERROR: Failed to parse or connect to production DATABASE_URL: " + e.getMessage(), e);
-                }
-                log.warn(">>> [DATABASE ENGINE] Could not parse DATABASE_URL ({}), falling back to local detection.", e.getMessage());
+        String problem;
+        String password = setting("VERITAS_DB_PASSWORD", "");
+        if (password.isEmpty()) {
+            problem = "VERITAS_DB_PASSWORD is not set";
+        } else {
+            String url = setting("VERITAS_DB_URL", DEFAULT_URL);
+            URI address = parse(url);
+            if (isReachable(address)) {
+                log.info("Database: PostgreSQL at {}:{}", address.getHost(), port(address));
+                return postgres(url, setting("VERITAS_DB_USER", "postgres"), password, 3_000);
             }
-        }
-
-        if (checkPostgresPort("localhost", 2157, 500)) {
-            log.info(">>> [DATABASE ENGINE] Local PostgreSQL port 2157 DETECTED. Connecting to PostgreSQL (veritasdb)...");
-            config.setJdbcUrl("jdbc:postgresql://localhost:2157/veritasdb");
-            config.setUsername("postgres");
-            config.setPassword("8333035340");
-            config.setDriverClassName("org.postgresql.Driver");
-            config.setPoolName("VeritasPostgreSqlPool");
-            config.setConnectionTimeout(3000);
-            config.setMaximumPoolSize(5);
-            config.setMinimumIdle(1);
-            return new HikariDataSource(config);
+            problem = "PostgreSQL does not answer at " + address.getHost() + ":" + port(address);
         }
 
         if (isProdProfile) {
-            throw new IllegalStateException(
-                "CRITICAL PRODUCTION ERROR: The application is configured with SPRING_PROFILES_ACTIVE=prod, " +
-                "but no persistent PostgreSQL database was reachable (checked DATABASE_URL and localhost:2157). " +
-                "Silent in-memory H2 fallback is disabled in production to protect institutional data integrity."
-            );
+            throw new IllegalStateException("The prod profile needs PostgreSQL, but " + problem
+                    + ". Set DATABASE_URL, or VERITAS_DB_URL, VERITAS_DB_USER, and VERITAS_DB_PASSWORD.");
         }
+        log.warn("Database: in-memory H2, because {}. A restart removes all data.", problem);
+        return embeddedH2();
+    }
 
-        log.warn(">>> [DATABASE ENGINE] PostgreSQL NOT DETECTED in Dev/Test mode. Initializing embedded in-memory H2 database.");
+    private String setting(String name, String whenBlank) {
+        String value = environment.getProperty(name);
+        return value == null || value.isBlank() ? whenBlank : value.trim();
+    }
+
+    /** User data in the URL has priority over the given user and password. */
+    private static DataSource postgres(String url, String user, String password, int timeoutMs) {
+        URI address = parse(url);
+        HikariConfig config = new HikariConfig();
+        String query = address.getRawQuery() == null ? "" : "?" + address.getRawQuery();
+        config.setJdbcUrl("jdbc:postgresql://" + address.getHost() + ":" + port(address) + address.getRawPath() + query);
+        String userInfo = address.getUserInfo();
+        if (userInfo != null && userInfo.contains(":")) {
+            String[] parts = userInfo.split(":", 2);
+            user = parts[0];
+            password = parts[1];
+        }
+        if (user != null) config.setUsername(user);
+        if (password != null) config.setPassword(password);
+        config.setDriverClassName("org.postgresql.Driver");
+        config.setPoolName("VeritasPostgreSqlPool");
+        config.setConnectionTimeout(timeoutMs);
+        config.setMaximumPoolSize(4);
+        config.setMinimumIdle(1);
+        return new HikariDataSource(config);
+    }
+
+    private static URI parse(String url) {
+        URI address;
+        try {
+            address = URI.create(url.startsWith("jdbc:") ? url.substring(5) : url);
+        } catch (IllegalArgumentException ex) {
+            // The original message quotes the URL, and the URL can hold a password.
+            throw new IllegalStateException("The database URL is not valid.");
+        }
+        if (address.getHost() == null) throw new IllegalStateException("The database URL has no host.");
+        return address;
+    }
+
+    private static int port(URI address) {
+        return address.getPort() > 0 ? address.getPort() : 5432;
+    }
+
+    private static DataSource embeddedH2() {
+        HikariConfig config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:veritasdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=PostgreSQL");
         config.setUsername("sa");
         config.setPassword("");
@@ -113,11 +129,11 @@ public class DataSourceConfig {
         return new HikariDataSource(config);
     }
 
-    private boolean checkPostgresPort(String host, int port, int timeoutMs) {
+    private static boolean isReachable(URI address) {
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(host, port), timeoutMs);
+            socket.connect(new InetSocketAddress(address.getHost(), port(address)), 500);
             return true;
-        } catch (Exception e) {
+        } catch (IOException ex) {
             return false;
         }
     }

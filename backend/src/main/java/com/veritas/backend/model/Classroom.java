@@ -21,7 +21,19 @@ public class Classroom {
     @Column(unique = true)
     private String joinCode;
 
+    private String semester;
+
+    private Boolean demo;
+
     private LocalDateTime createdAt = LocalDateTime.now();
+
+    // ClassroomService computes these values for each read. The database does not hold them.
+    @Transient
+    private Integer studentCount;
+    @Transient
+    private Integer activeAssignmentsCount;
+    @Transient
+    private Double meanIntegrityScore;
 
     public Classroom() {}
 
@@ -54,9 +66,21 @@ public class Classroom {
     // Frontend-compatible serialization aliases
     public String getInstructor() { return teacherName; }
     public String getCode() { return joinCode; }
-    public String getSemester() { return "Fall 2026"; }
-    public Integer getStudentCount() { return 42; }
-    public Integer getActiveAssignmentsCount() { return 3; }
-    public Double getMeanIntegrityScore() { return 91.6; }
-}
+    public String getSemester() { return semester; }
+    public void setSemester(String semester) { this.semester = semester; }
 
+    public boolean isDemo() { return Boolean.TRUE.equals(demo); }
+    public void setDemo(boolean demo) { this.demo = demo; }
+
+    public Integer getStudentCount() { return studentCount; }
+    public Integer getActiveAssignmentsCount() { return activeAssignmentsCount; }
+
+    /** 100 minus the mean similarity. Null when no submission is evaluated. */
+    public Double getMeanIntegrityScore() { return meanIntegrityScore; }
+
+    public void setStatistics(int studentCount, int activeAssignmentsCount, Double meanIntegrityScore) {
+        this.studentCount = studentCount;
+        this.activeAssignmentsCount = activeAssignmentsCount;
+        this.meanIntegrityScore = meanIntegrityScore;
+    }
+}

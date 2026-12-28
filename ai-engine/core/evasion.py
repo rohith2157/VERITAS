@@ -6,9 +6,11 @@ Detects and neutralizes adversarial attacks designed to bypass plagiarism detect
 - Obfuscated whitespace manipulation
 """
 
-import unicodedata
 import re
-from typing import Dict, List, Tuple
+import unicodedata
+from array import array
+from collections import Counter
+from typing import Dict, Iterable, List, Optional, Tuple
 
 # Common homoglyph mappings (Cyrillic & Greek lookalikes -> Latin equivalents)
 HOMOGLYPH_MAP = {
@@ -114,81 +116,182 @@ INVISIBLE_CHARS = {
 }
 
 
+_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def _is_foreign_letter(ch: str) -> bool:
+    """True for a Greek or Cyrillic letter (the scripts in HOMOGLYPH_MAP)."""
+    return "\u0370" <= ch <= "\u052f" and ch.isalpha()
+
+
+def _is_native_foreign_text(text: Iterable[str]) -> bool:
+    """
+    True when the text is really Greek or Cyrillic. Such text has many letters
+    with no Latin lookalike. Substitution tricks use only lookalike letters.
+    """
+    letters = native_only = 0
+    for ch in text:
+        if ch.isalpha():
+            letters += 1
+            if _is_foreign_letter(ch) and ch not in HOMOGLYPH_MAP:
+                native_only += 1
+    return native_only * 5 > letters
+
+
+def _joins_previous(ch: str) -> bool:
+    """True when NFKC can combine this character with the one before it."""
+    return (
+        unicodedata.category(ch)[0] == "M"
+        or "\u1160" <= ch <= "\u11ff"  # Hangul vowel and final jamo
+        or ch in "\uff9e\uff9f"  # Halfwidth katakana voice marks
+    )
+
+
+def _nfkc_with_offsets(
+    chars: List[str], starts: List[int], ends: List[int]
+) -> Tuple[str, List[int], List[int]]:
+    """Applies NFKC one combining sequence at a time and keeps the raw offsets."""
+    joined = "".join(chars)
+    if unicodedata.is_normalized("NFKC", joined):
+        return joined, starts, ends
+
+    out: List[str] = []
+    out_starts: List[int] = []
+    out_ends: List[int] = []
+    n = len(chars)
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and _joins_previous(chars[j]):
+            j += 1
+        piece = unicodedata.normalize("NFKC", joined[i:j])
+        out.append(piece)
+        out_starts.extend([starts[i]] * len(piece))
+        out_ends.extend([ends[j - 1]] * len(piece))
+        i = j
+    return "".join(out), out_starts, out_ends
+
+
+class OffsetMap:
+    """Maps character spans of the sanitized text back to the original text."""
+
+    def __init__(self, starts: Optional[List[int]] = None, ends: Optional[List[int]] = None):
+        # Compact arrays, because a cohort can hold hundreds of maps
+        self._starts = None if starts is None else array("I", starts)
+        self._ends = None if ends is None else array("I", ends)
+
+    def span(self, start: int, end: int) -> Tuple[int, int]:
+        """Returns the original [start, end) span for a sanitized [start, end) span."""
+        if self._starts is None or end <= start:
+            return start, end
+        return self._starts[start], self._ends[end - 1]
+
+
 def sanitize_and_audit(text: str) -> Tuple[str, Dict]:
     """
     Analyzes input text for adversarial tampering techniques and returns:
     1. A normalized clean version of the text for hashing/comparison
-    2. An integrity audit report detailing any cheating attempts found
+    2. An integrity audit report detailing any tampering patterns found
     """
+    clean, report, _ = sanitize_with_offsets(text)
+    return clean, report
+
+
+def _normalize(text: str) -> Tuple[str, OffsetMap, Counter, List[Dict]]:
+    """
+    Decodes escapes, removes invisible characters, maps lookalike letters, and
+    applies NFKC. Returns the text, its offset map, the invisible character
+    counts, and the substitutions (with positions in the original text).
+    """
+    # Decode raw unicode escape literals (e.g. \\u0435) from raw string feeds.
+    # Surrogate code points stay as they are: they are not valid text on their own.
+    chars: List[str] = []
+    starts: List[int] = []
+    ends: List[int] = []
+    pos = 0
+    for m in _ESCAPE_RE.finditer(text):
+        code = int(m.group(1), 16)
+        if 0xD800 <= code <= 0xDFFF:
+            continue
+        chars.extend(text[pos : m.start()])
+        starts.extend(range(pos, m.start()))
+        ends.extend(range(pos + 1, m.start() + 1))
+        chars.append(chr(code))
+        starts.append(m.start())
+        ends.append(m.end())
+        pos = m.end()
+    chars.extend(text[pos:])
+    starts.extend(range(pos, len(text)))
+    ends.extend(range(pos + 1, len(text) + 1))
+
+    invisible = Counter(ch for ch in chars if ch in INVISIBLE_CHARS)
+    if invisible:
+        keep = [i for i, ch in enumerate(chars) if ch not in INVISIBLE_CHARS]
+        chars = [chars[i] for i in keep]
+        starts = [starts[i] for i in keep]
+        ends = [ends[i] for i in keep]
+
+    substitutions = []
+    if not _is_native_foreign_text(chars):
+        for idx, ch in enumerate(chars):
+            if ch in HOMOGLYPH_MAP:
+                chars[idx] = HOMOGLYPH_MAP[ch]
+                substitutions.append(
+                    {
+                        "original": ch,
+                        "replacement": chars[idx],
+                        "position": starts[idx],
+                        "codepoint": f"U+{ord(ch):04X}",
+                        "description": HOMOGLYPH_DESCRIPTIONS.get(ch, f"Homoglyph U+{ord(ch):04X} -> {chars[idx]}"),
+                    }
+                )
+
+    normalized, starts, ends = _nfkc_with_offsets(chars, starts, ends)
+    offsets = OffsetMap() if normalized == text else OffsetMap(starts, ends)
+    return normalized, offsets, invisible, substitutions
+
+
+def sanitize_with_offsets(text: str) -> Tuple[str, Dict, OffsetMap]:
+    """
+    Does the work of sanitize_and_audit and also returns an OffsetMap, because
+    removed or changed characters move every later offset.
+    """
+    if text.isascii() and "\\u" not in text:
+        # ASCII text has nothing to decode, remove, or map
+        normalized_text, offsets, invisible, substituted_chars = text, OffsetMap(), Counter(), []
+    else:
+        normalized_text, offsets, invisible, substituted_chars = _normalize(text)
+
     flags = []
-    homoglyphs_detected = []
-    invisible_detected = []
-    evasion_types_set = set()
+    invisible_detected = [
+        {"char_name": name, "count": invisible[ch], "codepoint": f"U+{ord(ch):04X}"}
+        for ch, name in INVISIBLE_CHARS.items()
+        if invisible[ch]
+    ]
+    evasion_types_set = {item["char_name"] for item in invisible_detected}
+    evasion_types_set.update(item["description"] for item in substituted_chars)
 
-    # Pre-process: decode raw unicode escape literals (e.g. \u0435, \u200b) from raw string feeds
-    if "\\u" in text:
-        text = re.sub(
-            r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text
-        )
-
-    # 1. Audit invisible and zero-width characters
-    for char, name in INVISIBLE_CHARS.items():
-        count = text.count(char)
-        if count > 0:
-            invisible_detected.append(
-                {"char_name": name, "count": count, "codepoint": f"U+{ord(char):04X}"}
-            )
-            evasion_types_set.add(name)
-
+    # 1. Report invisible and zero-width characters
     if invisible_detected:
         flags.append(
             {
                 "type": "INVISIBLE_CHARS",
                 "severity": "HIGH",
-                "description": f"Found {sum(item['count'] for item in invisible_detected)} invisible/zero-width character(s) designed to break word tokenization.",
+                "description": f"Found {sum(invisible.values())} invisible/zero-width character(s) that can break word tokenization.",
                 "details": invisible_detected,
             }
         )
 
-    # Strip invisible characters
-    cleaned_text = "".join(ch for ch in text if ch not in INVISIBLE_CHARS)
-
-    # 2. Audit homoglyphs (script mixing)
-    substituted_chars = []
-    normalized_chars = []
-
-    for idx, ch in enumerate(cleaned_text):
-        if ch in HOMOGLYPH_MAP:
-            latin_equivalent = HOMOGLYPH_MAP[ch]
-            desc = HOMOGLYPH_DESCRIPTIONS.get(ch, f"Homoglyph U+{ord(ch):04X} -> {latin_equivalent}")
-            evasion_types_set.add(desc)
-            substituted_chars.append(
-                {
-                    "original": ch,
-                    "replacement": latin_equivalent,
-                    "position": idx,
-                    "codepoint": f"U+{ord(ch):04X}",
-                    "description": desc,
-                }
-            )
-            normalized_chars.append(latin_equivalent)
-        else:
-            normalized_chars.append(ch)
-
+    # 2. Report homoglyphs (script mixing)
     if substituted_chars:
         flags.append(
             {
                 "type": "HOMOGLYPH_SUBSTITUTION",
                 "severity": "CRITICAL",
-                "description": f"Detected {len(substituted_chars)} substituted foreign lookalike character(s) (e.g. Cyrillic instead of Latin).",
+                "description": f"Detected {len(substituted_chars)} foreign lookalike character(s) (e.g. Cyrillic instead of Latin).",
                 "details": substituted_chars[:20],  # sample first 20
             }
         )
-
-    normalized_text = "".join(normalized_chars)
-
-    # Unicode NFKC normalization: canonical decomposition followed by canonical composition
-    normalized_text = unicodedata.normalize("NFKC", normalized_text)
 
     # 3. Audit excessive whitespace / padding
     excessive_spaces = len(re.findall(r" {5,}", text))
@@ -216,7 +319,7 @@ def sanitize_and_audit(text: str) -> Tuple[str, Dict]:
     is_suspicious = len(flags) > 0
 
     threat_level = (
-        "HIGH ADVERSARIAL EVASION INTENT"
+        "SUSPICIOUS_CHARACTERS_FOUND"
         if (homoglyph_count > 0 or zero_width_count > 0)
         else "CLEAN"
     )
@@ -237,5 +340,5 @@ def sanitize_and_audit(text: str) -> Tuple[str, Dict]:
         "sanitized_text": normalized_text,
     }
 
-    return normalized_text, report
+    return normalized_text, report, offsets
 

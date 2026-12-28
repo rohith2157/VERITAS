@@ -220,7 +220,10 @@ def benchmark_disguised_paraphrasing():
         
         print(f"  [{label}]")
         print(f"    Winnowing Containment: k=3: {comp_k3['containment_a_in_b']:5.1f}% | k=5: {comp_k5['containment_a_in_b']:5.1f}% | k=7: {comp_k7['containment_a_in_b']:5.1f}%")
-        print(f"    Forensics: AI Prob={forensics['ai_probability']:4.1f}% | Burstiness CV={forensics['metrics']['coefficient_of_variation']:4.2f} | Perplexity={forensics['metrics']['perplexity_index']:4.1f} | Verdict={forensics['verdict']}")
+        # Null means "not measured": the text is too short for that signal.
+        show = lambda value, unit="": "not measured" if value is None else f"{value:.1f}{unit}"
+        metrics = forensics["metrics"]
+        print(f"    Forensics: AI Prob={show(forensics['ai_probability'], '%')} | Burstiness CV={show(metrics['coefficient_of_variation'])} | Perplexity={show(metrics['perplexity_index'])} | Verdict={forensics['verdict']}")
 
     return paraphrase_results
 

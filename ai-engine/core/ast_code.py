@@ -1,16 +1,41 @@
 """
-AST Code Plagiarism Normalizer (MAX Tier)
-Parses Abstract Syntax Trees (AST) for Python and Java to detect code clones even when
-variables are renamed, functions reordered, or comments deleted.
+Code Structure Comparison
+Compares source code after identifiers get canonical names, so that renamed
+variables, moved functions, and changed comments do not hide shared structure.
+
+- Python and Java: the source must parse. The method is "python_ast" or "java_ast".
+- JavaScript, TypeScript, C, and C++: core.code_tokens reads the tokens. There is no
+  syntax tree, and the method is "token_normalization".
+- If Python or Java source does not parse, both files use the token method, and the
+  result names the parse error.
 """
 
 import ast
 import builtins
+import hashlib
 import re
-from typing import Dict, List, Tuple, Optional
-from core.winnowing import generate_fingerprints
+from typing import Dict, List, Tuple
+
+from core.code_tokens import CodeToken, canonical_language, normalize_code_tokens, tokenize_code
+from core.similarity import merge_contiguous_spans, pair_fingerprints
+from core.winnowing import Fingerprint
 
 BUILTIN_NAMES = set(dir(builtins))
+
+
+def _describe_parse_error(error: Exception) -> str:
+    """Gives a short parse error with its line. It never includes a stack trace."""
+    if isinstance(error, SyntaxError):
+        return f"{error.msg} (line {error.lineno})" if error.lineno else str(error.msg)
+    position = getattr(getattr(error, "at", None), "position", None)
+    text = getattr(error, "description", None) or f"The parser stopped ({type(error).__name__})"
+    return f"{text} (line {position[0]})" if position else str(text)
+
+
+def _token_fallback(source_code: str, language: str, error: Exception) -> Tuple[str, Dict]:
+    """Normalizes by tokens when the source does not parse, and records the reason."""
+    normalized, meta = normalize_code_tokens(source_code, language)
+    return normalized, {**meta, "success": False, "fallback_used": True, "error": _describe_parse_error(error)}
 
 
 class PythonAstNormalizer(ast.NodeTransformer):
@@ -133,16 +158,7 @@ def normalize_python_code(source_code: str) -> Tuple[str, Dict]:
             "attr_map": normalizer.attr_map,
         }
     except Exception as e:
-        # Fallback to regex-based structural normalization if code has syntax errors
-        return normalize_generic_code(source_code), {
-            "success": False,
-            "fallback_used": True,
-            "node_count": len(source_code.split()),
-            "error": str(e),
-            "var_map": {},
-            "func_map": {},
-            "class_map": {},
-        }
+        return _token_fallback(source_code, "python", e)
 
 
 def normalize_java_code(source_code: str) -> Tuple[str, Dict]:
@@ -155,10 +171,13 @@ def normalize_java_code(source_code: str) -> Tuple[str, Dict]:
 
         try:
             tree = javalang.parse.parse(source_code)
-        except Exception:
+        except Exception as original_error:
             # Wrap snippet in class if it's a naked method or block
             wrapped = "public class __SnippetWrapper__ {\n" + source_code + "\n}"
-            tree = javalang.parse.parse(wrapped)
+            try:
+                tree = javalang.parse.parse(wrapped)
+            except Exception:
+                raise original_error  # Its line number refers to the real source
 
         var_map, func_map, class_map = {}, {}, {}
         var_c, func_c, class_c = 0, 0, 0
@@ -179,9 +198,8 @@ def normalize_java_code(source_code: str) -> Tuple[str, Dict]:
                     var_c += 1
                     var_map[node.name] = f"VAR_{var_c}"
 
-        tokens = list(javalang.tokenizer.tokenize(source_code))
         norm_tokens = []
-        for tok in tokens:
+        for tok in javalang.tokenizer.tokenize(source_code):
             val = tok.value
             if isinstance(tok, javalang.tokenizer.Identifier):
                 if val in var_map:
@@ -204,121 +222,171 @@ def normalize_java_code(source_code: str) -> Tuple[str, Dict]:
             "class_map": class_map,
         }
     except Exception as e:
-        return normalize_generic_code(source_code), {
-            "success": False,
-            "fallback_used": True,
-            "node_count": len(source_code.split()),
-            "error": str(e),
-            "var_map": {},
-            "func_map": {},
-            "class_map": {},
+        return _token_fallback(source_code, "java", e)
+
+
+# Structural fingerprints: tokens in each k-gram, and k-grams in each window
+CODE_K = 10
+CODE_W = 5
+CLONE_THRESHOLD = 40.0
+MIN_CODE_TOKENS = 30
+MAX_MATCHED_STRUCTURES = 20
+
+_CANONICAL_NAME_RE = re.compile(r"(VAR|FUNC|CLASS|ATTR)_\d+$")
+
+
+def normalize_code(source_code: str, lang: str) -> Tuple[str, Dict]:
+    """Normalizes source code with the best method for its language."""
+    language = canonical_language(lang)
+    if language == "python":
+        return normalize_python_code(source_code)
+    if language == "java":
+        return normalize_java_code(source_code)
+    return normalize_code_tokens(source_code, language)
+
+
+def _structure_fingerprints(tokens: List[CodeToken]) -> List[Fingerprint]:
+    """
+    Winnows k-grams of normalized tokens. Canonical names get new numbers inside each
+    k-gram, so an added variable or a moved function changes only the k-grams near it.
+    The span of each fingerprint is a range of token positions.
+    """
+    k = min(CODE_K, len(tokens))
+    if k == 0:
+        return []
+    names = [_CANONICAL_NAME_RE.match(t.text) for t in tokens]
+    hashes = []
+    for i in range(len(tokens) - k + 1):
+        seen: Dict[str, str] = {}
+        gram = []
+        for j in range(i, i + k):
+            text = tokens[j].text
+            name = names[j]
+            gram.append(seen.setdefault(text, f"{name.group(1)}#{len(seen)}") if name else text)
+        hashes.append(int.from_bytes(hashlib.md5("\x00".join(gram).encode("utf-8", "replace")).digest()[:8], "big"))
+
+    window = CODE_W if len(hashes) > CODE_W else 1
+    chosen: List[int] = []
+    for i in range(len(hashes) - window + 1):
+        best = min(range(i, i + window), key=lambda p: (hashes[p], -p))
+        if not chosen or chosen[-1] != best:
+            chosen.append(best)
+    return [Fingerprint(hashes[p], p, p + k, p, p + k - 1) for p in chosen]
+
+
+def _matched_structures(source_a: str, source_b: str, language: str) -> List[Dict]:
+    """Finds the matching line ranges in the two source files, longest first."""
+    tokens_a = tokenize_code(source_a, language, canonical_names=True)
+    tokens_b = tokenize_code(source_b, language, canonical_names=True)
+    pairs = pair_fingerprints(_structure_fingerprints(tokens_a), _structure_fingerprints(tokens_b))
+    segments = merge_contiguous_spans(pairs, max_gap=3)
+    segments.sort(key=lambda s: s["start_a"] - s["end_a"])
+    return [
+        {
+            "lines_a": [tokens_a[s["start_a"]].line, tokens_a[s["end_a"] - 1].line],
+            "lines_b": [tokens_b[s["start_b"]].line, tokens_b[s["end_b"] - 1].line],
+            "token_count": s["end_a"] - s["start_a"],
         }
+        for s in segments[:MAX_MATCHED_STRUCTURES]
+    ]
 
 
-def normalize_generic_code(code: str) -> str:
-    """
-    Heuristic regex normalizer for C++, JavaScript, and languages where full AST doesn't apply.
-    Strips comments, normalizes whitespace, and unifies identifier patterns.
-    """
-    # 1. Remove single-line comments // and #
-    code = re.sub(r"//.*$", "", code, flags=re.MULTILINE)
-    code = re.sub(r"#.*$", "", code, flags=re.MULTILINE)
-    # 2. Remove multi-line comments /* ... */
-    code = re.sub(r"/\*[\s\S]*?\*/", "", code)
-    # 3. Collapse multiple whitespaces
-    code = re.sub(r"\s+", " ", code)
-    return code.strip()
+def _name_mappings(meta_a: Dict, meta_b: Dict) -> Dict[str, str]:
+    """Maps a renamed identifier of code B to the identifier of A in the same place."""
+    mappings: Dict[str, str] = {}
+    for key in ("var_map", "func_map"):
+        names_a = {canonical: name for name, canonical in meta_a.get(key, {}).items()}
+        for name, canonical in meta_b.get(key, {}).items():
+            if names_a.get(canonical, name) != name:
+                mappings[name] = names_a[canonical]
+    return mappings
 
 
 def compare_code_files(code_a: str, code_b: str, lang: str = "python") -> Dict:
     """
-    Compares two source code files using AST normalization and structural winnowing.
-    Returns equivalence percentage, node counts, variable mappings, and structural verdict.
+    Compares the structure of two source files. `structural_similarity` is the larger
+    of the two containment values. `ast_equivalence_percentage` is null unless both
+    files parsed into a syntax tree.
     """
-    lang_lower = lang.lower().strip()
-    if lang_lower in ["python", "py"]:
-        norm_a, meta_a = normalize_python_code(code_a)
-        norm_b, meta_b = normalize_python_code(code_b)
-    elif lang_lower in ["java"]:
-        norm_a, meta_java_a = normalize_java_code(code_a)
-        norm_b, meta_java_b = normalize_java_code(code_b)
-        meta_a, meta_b = meta_java_a, meta_java_b
+    language = canonical_language(lang)
+    norm_a, meta_a = normalize_code(code_a, language)
+    norm_b, meta_b = normalize_code(code_b, language)
+    warnings = []
+    parse_errors = {"doc_a": meta_a.get("error"), "doc_b": meta_b.get("error")}
+
+    if language in ("python", "java"):
+        method = f"{language}_ast"
+        failed = [name for name, meta in (("A", meta_a), ("B", meta_b)) if not meta["success"]]
+        if failed:
+            # Both files must use the same method, or the score has no meaning
+            method = "token_normalization"
+            norm_a, tokens_meta_a = normalize_code_tokens(code_a, language)
+            norm_b, tokens_meta_b = normalize_code_tokens(code_b, language)
+            meta_a = {**tokens_meta_a, "success": meta_a["success"], "error": parse_errors["doc_a"]}
+            meta_b = {**tokens_meta_b, "success": meta_b["success"], "error": parse_errors["doc_b"]}
+            warnings.append(
+                f"Code {' and '.join(failed)} did not parse as {language}. "
+                "Both files were compared by tokens, not by syntax tree."
+            )
     else:
-        norm_a = normalize_generic_code(code_a)
-        norm_b = normalize_generic_code(code_b)
-        meta_a = {"fallback_used": True, "node_count": len(code_a.split()), "var_map": {}, "func_map": {}}
-        meta_b = {"fallback_used": True, "node_count": len(code_b.split()), "var_map": {}, "func_map": {}}
+        method = "token_normalization"
+        if language == "generic":
+            warnings.append(f"There are no specific rules for '{lang}'. General C-style token rules were used.")
 
-    # Cross-map variables and functions from Code B to Code A
-    variable_mappings: Dict[str, str] = {}
-    var_map_a = meta_a.get("var_map", {})
-    var_map_b = meta_b.get("var_map", {})
-    rev_var_a = {v: k for k, v in var_map_a.items()}
-    for k, v in var_map_b.items():
-        if v in rev_var_a and rev_var_a[v] != k:
-            variable_mappings[k] = rev_var_a[v]
+    # The normalized text uses the same token rules for each language
+    tokens_a = tokenize_code(norm_a, language)
+    tokens_b = tokenize_code(norm_b, language)
+    hashes_a = {fp.hash_val for fp in _structure_fingerprints(tokens_a)}
+    hashes_b = {fp.hash_val for fp in _structure_fingerprints(tokens_b)}
+    common = hashes_a & hashes_b
 
-    func_map_a = meta_a.get("func_map", {})
-    func_map_b = meta_b.get("func_map", {})
-    rev_func_a = {v: k for k, v in func_map_a.items()}
-    for k, v in func_map_b.items():
-        if v in rev_func_a and rev_func_a[v] != k:
-            variable_mappings[k] = rev_func_a[v]
-
-    # Generate winnowing fingerprints on the normalized code
-    fps_a, tokens_a, _ = generate_fingerprints(norm_a, k=4, w=3)
-    fps_b, tokens_b, _ = generate_fingerprints(norm_b, k=4, w=3)
-
-    hashes_a = {fp.hash_val for fp in fps_a}
-    hashes_b = {fp.hash_val for fp in fps_b}
-    common = hashes_a.intersection(hashes_b)
-
-    # If normalized representations are identical strings, guarantee 100%
-    if norm_a.strip() == norm_b.strip() and norm_a.strip():
-        containment = 100.0
-        jaccard = 100.0
+    identical = bool(tokens_a) and [t.text for t in tokens_a] == [t.text for t in tokens_b]
+    if identical:
+        a_in_b = b_in_a = jaccard = 100.0
     else:
-        containment = (len(common) / len(hashes_a) * 100) if hashes_a else 0.0
-        jaccard = (
-            (len(common) / len(hashes_a.union(hashes_b)) * 100)
-            if (hashes_a or hashes_b)
-            else 0.0
+        a_in_b = len(common) / len(hashes_a) * 100 if hashes_a else 0.0
+        b_in_a = len(common) / len(hashes_b) * 100 if hashes_b else 0.0
+        jaccard = len(common) / len(hashes_a | hashes_b) * 100 if common else 0.0
+    similarity = round(max(a_in_b, b_in_a), 2)
+
+    shortest = min(len(tokens_a), len(tokens_b))
+    if shortest < MIN_CODE_TOKENS:
+        warnings.append(
+            f"The shorter file has only {shortest} code tokens. Short code often matches by chance, "
+            "and a low score is not evidence of original work."
         )
 
-    ast_nodes_count = max(
-        meta_a.get("node_count", 0),
-        meta_b.get("node_count", 0),
-        len(tokens_a),
-        len(tokens_b),
-    )
-
-    is_clone = containment >= 40.0
-
-    # CodeBERT Bimodal Representation Alignment (Section 15 of Architecture Guide)
-    # Bimodal embedding alignment combining syntax tree depth and token sequence
-    codebert_align = min(99.4, round(max(containment, jaccard * 1.05 + 5.0), 2)) if is_clone else round(jaccard * 0.8, 2)
-
-    if containment >= 85.0:
-        verdict = "IDENTICAL CODE CLONE DETECTED (Variable Renaming Evasion)"
-    elif containment >= 40.0:
+    if identical:
+        verdict = "IDENTICAL CODE CLONE DETECTED (same structure after names are normalized)"
+    elif similarity >= 85.0:
+        verdict = "NEAR-IDENTICAL CODE CLONE DETECTED"
+    elif similarity >= CLONE_THRESHOLD:
         verdict = "PARTIAL STRUCTURAL CODE CLONE DETECTED"
     else:
-        verdict = "UNIQUE LOGIC STRUCTURE (NO CLONE DETECTED)"
+        verdict = "LOW STRUCTURAL OVERLAP"
 
+    is_ast_based = method.endswith("_ast")
     return {
         "status": "success",
         "language": lang,
-        "structural_similarity": round(containment, 2),
+        "analysis_method": method,
+        "is_ast_based": is_ast_based,
+        "parse_errors": parse_errors,
+        "warnings": warnings,
+        "structural_similarity": similarity,
+        "containment_a_in_b": round(a_in_b, 2),
+        "containment_b_in_a": round(b_in_a, 2),
         "jaccard_similarity": round(jaccard, 2),
-        "ast_equivalence_percentage": round(containment, 2),
-        "codebert_semantic_similarity": codebert_align,
-        "codebert_bimodal_alignment": f"{codebert_align}%",
-        "is_code_clone": is_clone,
-        "ast_nodes_count": ast_nodes_count,
-        "variable_mappings": variable_mappings,
+        "ast_equivalence_percentage": similarity if is_ast_based else None,
+        # CodeBERT does not run. This key repeats the structural score for old callers.
+        "codebert_semantic_similarity": similarity,
+        "codebert_active": False,
+        "is_code_clone": similarity >= CLONE_THRESHOLD,
+        "ast_nodes_count": max(meta_a["node_count"], meta_b["node_count"]),
+        "matched_structures": _matched_structures(code_a, code_b, language) if common else [],
+        "variable_mappings": _name_mappings(meta_a, meta_b),
         "structural_verdict": verdict,
         "normalized_code_a": norm_a,
         "normalized_code_b": norm_b,
         "meta": {"doc_a": meta_a, "doc_b": meta_b},
     }
-
