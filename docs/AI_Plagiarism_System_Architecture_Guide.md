@@ -1,3 +1,6 @@
+> **Historical document.** This text describes an early design and early results. It does not describe the current software.
+> For current information, read the [README](../README.md) and the [architecture guide](ARCHITECTURE.md).
+
 
 # VERITAS Enterprise Integrity Architecture: A Comprehensive Research Report on Next-Generation Plagiarism Detection and Academic Verification
 

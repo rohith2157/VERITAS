@@ -1,3 +1,6 @@
+> **Historical document.** This text describes an early design and early results. It does not describe the current software.
+> For current information, read the [README](../README.md) and the [architecture guide](ARCHITECTURE.md).
+
 # Academic Research & Forensic Algorithm Validation Report
 **Agent 6: Academic Research & Forensic Algorithm Validator**  
 **Repository**: `c:\TTProject` (`ai-engine` & `data`)  
