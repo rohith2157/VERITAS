@@ -7,7 +7,7 @@
   --vx-r-lg: 18px; --vx-r-md: 10px;
 }
 [data-theme="light"] {
-  --vx-ok: #047857; --vx-warn: #92400e; --vx-high: #b4400b; --vx-danger: #b91c1c; --vx-info: #0f766e;
+  --vx-ok: #047857; --vx-warn: #92400e; --vx-high: #b4400b; --vx-danger: #b91c1c; --vx-info: #0b6b63;
   --vx-surface: #ffffff; --vx-surface-2: #f1f3f7; --vx-line: rgba(10,11,16,.12);
 }
 .vx-tone-neutral { --tone: var(--color-ash-gray); }

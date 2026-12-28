@@ -285,7 +285,9 @@ LAYOUT = r"""(touch) => {
 
   const small = [];
   if (touch) {
-    for (const e of shell.querySelectorAll('button, select, input:not([type=checkbox]):not([type=radio]):not([type=range]), nav a')) {
+    for (const control of shell.querySelectorAll('button, select, input:not([type=checkbox]):not([type=radio]):not([type=range]), nav a')) {
+      // A person touches the label of a file input, not the hidden input.
+      const e = control.type === 'file' ? control.labels[0] || control : control;
       // A link inside a sentence has no size limit.
       if (seen(e) && !e.matches('.vx-link') && e.getBoundingClientRect().height < 39.5) small.push(`${label(e)} ${Math.round(e.getBoundingClientRect().height)} px`);
     }
@@ -543,7 +545,7 @@ def group_classroom(browser):
         pick(page, "assignment-picker", assignment["title"])
         rows = page.get_by_test_id("submission-row")
         expect(rows).to_have_count(len(submissions))
-        check("classroom: each seeded row has a Demo label", rows.get_by_text("Demo", exact=True).count() == sum(s["demo"] and not s["erased"] for s in submissions))
+        check("classroom: each seeded row has a Demo label", rows.get_by_text("Demo", exact=True).count() == sum(s["demo"] for s in submissions))
         with page.expect_response(re.compile(r"/evaluate$"), timeout=180000) as answer:
             page.get_by_test_id("classroom-evaluate").click()
         result = answer.value.json()
@@ -562,7 +564,7 @@ def group_classroom(browser):
         direct = call("POST", f"{ENGINE}/api/v1/compare/one-to-one", {"text_a": arjun["rawText"], "text_b": rohan["rawText"]})[1]
         check("evaluate: a direct engine call gives the stored score of Arjun", abs(direct["containment_a_in_b"] - arjun["similarityScore"]) < 0.6,
               (direct["containment_a_in_b"], arjun["similarityScore"]))
-        row = rows.filter(has_text="Arjun Patel")
+        row = rows.filter(has=page.locator(".cr-name", has_text="Arjun Patel"))
         expect(row.locator(".cr-score strong")).to_have_text(re.compile(rf"^{arjun['similarityScore']:.1f}".replace(".0", r"(\.0)?") + "%$"))
         check("classroom: the row shows the stored score", True)
         p.shot("classroom-evaluated")
@@ -571,7 +573,7 @@ def group_classroom(browser):
         compare_in_studio(p, arjun, rohan)
         overview_after = overview_matches(p, "after")
         check("overview after: the closest matches show Arjun and Rohan",
-              {"Arjun Patel", "Rohan Gupta"} <= {t["studentName"] for t in overview_after["topPairs"]} and page.locator(".vz-pairs").get_by_text("Arjun Patel").count() > 0,
+              any({t["studentName"], t["matchName"]} == {"Arjun Patel", "Rohan Gupta"} for t in overview_after["topPairs"]) and page.locator(".vz-pairs").get_by_text("Arjun Patel").count() > 0,
               overview_after["topPairs"])
         p.watch.report("classroom")
     session = register("FACULTY", "Faculty") if args.faculty_code else demo_session("faculty")
@@ -741,7 +743,8 @@ def own_assignment(p):
     check("erase: the tombstone verifies", gateway(f"/api/classrooms/submissions/{asha}/verify", token=p.token)[1]["integrityStatus"] == "ERASED")
     receipt.get_by_role("button", name="Done").click()
     page.keyboard.press("Escape")
-    expect(p.dialog()).to_have_count(0)
+    # The cookie notice of the landing page also has the dialog role. It stays inert behind the portal.
+    expect(page.locator(".vx-modal")).to_have_count(0)
     expect(rows.filter(has_text="Erased record")).to_have_count(1)
     check("erase: the list shows an erased record without a score", "%" not in rows.filter(has_text="Erased record").inner_text())
     # Clean up the last text of this run.
@@ -771,7 +774,7 @@ def group_student(browser):
         add.get_by_role("button", name="Add submission").click()
         rows = page.get_by_test_id("submission-row")
         expect(rows.filter(has_text=name)).to_have_count(1)
-        text = page.locator("main").inner_text()
+        text = page.locator("#portal-main").inner_text()
         check("student: the list holds the own work and no classmate", not any(n in text for n in CLASSMATES), text[:300])
         arjun = next(s for s in submissions_of(int(page.get_by_test_id("assignment-picker").input_value()), p.token) if s["studentName"] == "Arjun Patel")
         if arjun["similarityScore"]:
@@ -780,7 +783,16 @@ def group_student(browser):
             expect(detail.get_by_text("Not visible to your account").first).to_be_visible()
             check("student: the own record hides the classmate that it matches", not any(n in detail.inner_text() for n in CLASSMATES))
             p.shot("student-hidden-match")
-            page.keyboard.press("Escape")
+            rohan = next(s["rawText"] for s in demo_assignment()[2] if s["studentName"] == "Rohan Gupta")
+            page.get_by_test_id("submission-compare").click()
+            expect(page.get_by_test_id("input-compare-a")).to_have_value(arjun["rawText"])
+            p.settled()
+            check("student: Compare in studio does not load the text of the classmate",
+                  page.get_by_test_id("input-compare-b").input_value() != rohan and not any(n in page.locator("#portal-main").inner_text() for n in CLASSMATES))
+            p.shot("student-compare")
+            p.open("queue")
+            pick(page, "classroom-picker", "CS 401")
+            expect(rows.filter(has_text=name)).to_have_count(1)
         else:
             info("Nothing is evaluated on this server, so the hidden match is not checked.")
         state = {t: page.get_by_test_id(t).is_disabled() for t in FACULTY_BUTTONS}
@@ -797,7 +809,7 @@ def group_student(browser):
         page.keyboard.press("Escape")
         p.open("ledger")
         expect(page.get_by_test_id("ledger-row").first).to_be_visible()
-        check("student: the ledger lists no classmate", not any(n in page.locator("main").inner_text() for n in CLASSMATES))
+        check("student: the ledger lists no classmate", not any(n in page.locator("#portal-main").inner_text() for n in CLASSMATES))
         p.watch.report("student")
     faculty = demo_session("faculty")["token"]
     for row in demo_assignment()[2]:
@@ -958,6 +970,8 @@ def group_shell(browser):
         expect(page.locator("main h1:visible")).to_have_text("Studio")
         check("shell: the browser Back button returns to the view before", True)
         page.locator("#btn-portal-theme-toggle").click()
+        outside = page.evaluate("() => [...document.querySelectorAll('body > :not(#root) :is(a, button, input)')].filter((n) => n.getClientRects().length && !n.closest('[inert]')).length")
+        check("shell: no control of the landing page takes the focus behind the portal", outside == 0, outside)
         check("shell: the theme button changes the theme", page.evaluate("() => document.documentElement.dataset.theme") == "light")
 
         page.locator("#btn-dev-workstation-pill").click()
@@ -1050,7 +1064,7 @@ def group_down(browser):
         expect(page.get_by_role("alert").filter(has_text="not reachable").first).to_be_visible()
         check("connection lost: an evaluation fails with an error", page.get_by_text(re.compile(r"submissions evaluated")).count() == 0)
         p.open("ledger")
-        expect(page.locator("main").get_by_role("alert").filter(has_text="not reachable").first).to_be_visible()
+        expect(page.locator("#portal-main").get_by_role("alert").filter(has_text="not reachable").first).to_be_visible()
         check("connection lost, ledger: an error and no record", page.get_by_test_id("ledger-row").count() == 0)
         p.watch.report("connection lost", allow)
 
@@ -1089,6 +1103,65 @@ def group_layout(browser):
             p.watch.report(f"layout, {theme}")
 
 
+def group_dialogs(browser):
+    """The same measures for the dialogs, with evaluated data."""
+    for theme in ("dark", "light"):
+        with Portal(browser, role="faculty", theme=theme) as p:
+            page = p.page
+
+            def measure(name):
+                found = {}
+                for width, height in ((1440, 900), (375, 812)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+                    found[width] = page.evaluate(LAYOUT, width == 375)
+                    p.shot(f"dialog-{name}-{theme}-{width}")
+                for kind in ("wide", "faint", "small"):
+                    bad = {w: f[kind] for w, f in found.items() if f[kind]}
+                    check(f"dialog {name}, {theme}: no {({'wide': 'overflow', 'faint': 'faint text', 'small': 'small touch target'})[kind]}", not bad, bad)
+                problems = page.evaluate(A11Y)
+                check(f"dialog {name}, {theme}: names, one h1, and unique ids", not problems, problems[:5])
+                page.set_viewport_size({"width": 1440, "height": 900})
+
+            p.open("queue")
+            pick(page, "classroom-picker", "CS 401")
+            open_submission(p, "Arjun Patel")
+            page.get_by_test_id("review-form").wait_for()
+            measure("submission")
+            page.get_by_test_id("submission-certificate").click()
+            page.get_by_test_id("certificate").wait_for()
+            measure("report")
+            page.keyboard.press("Escape")
+            page.keyboard.press("Escape")
+            for button, name in (("classroom-add", "add"), ("classroom-bulk", "zip"), ("classroom-add-rule", "rule")):
+                page.get_by_test_id(button).click()
+                expect(page.locator(".vx-modal")).to_be_visible()
+                measure(name)
+                page.keyboard.press("Escape")
+                expect(page.locator(".vx-modal")).to_have_count(0)
+            page.locator("#btn-dev-workstation-pill").click()
+            page.get_by_test_id("dev-endpoint-search").wait_for()
+            measure("developer-tools")
+            page.keyboard.press("Escape")
+            page.keyboard.press("Control+k")
+            page.locator(".palette").wait_for()
+            measure("palette")
+            page.keyboard.press("Escape")
+            p.watch.report(f"dialogs, {theme}")
+
+
+HEADER = r"""() => {
+  const items = [...document.querySelectorAll('header :is(a, button), .nav__link, .nav-toggle')]
+    .filter((e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && e.getBoundingClientRect().top < 100)
+    .map((e) => ({ name: (e.getAttribute('aria-label') || e.textContent).trim().slice(0, 20) || e.className, box: e.getBoundingClientRect() }));
+  const out = items.filter(({ box }) => box.left < 0 || box.right > innerWidth).map(({ name }) => `${name} leaves the window`);
+  items.forEach((a, i) => items.slice(i + 1).forEach((b) => {
+    if (Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left) > 1 && Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 1) out.push(`${a.name} covers ${b.name}`);
+  }));
+  return out;
+}"""
+
+
 def group_landing(browser):
     """The landing page with its own WebGL scripts. Software rendering makes this slow."""
     context = browser.new_context(viewport={"width": 1440, "height": 900})
@@ -1114,11 +1187,36 @@ def group_landing(browser):
     finally:
         context.close()
 
+    for theme, width, height in (("dark", 375, 812), ("dark", 768, 1024), ("dark", 1024, 768), ("light", 1440, 900), ("light", 375, 812)):
+        name = f"landing, {theme}, {width}"
+        context = browser.new_context(viewport={"width": width, "height": height}, has_touch=width == 375, is_mobile=width == 375)
+        context.add_init_script(f"localStorage.setItem('veritas_theme', '{theme}')")
+        page = context.new_page()
+        watch = Watch(page)
+        try:
+            page.goto(BASE + "/", wait_until="load", timeout=60000)
+            page.wait_for_function("() => window.u && document.querySelector('canvas')", timeout=45000)
+            launch = page.locator('a[aria-label="Launch Portal"]:visible').first
+            launch.click(trial=True, timeout=60000)
+            page.wait_for_timeout(4000)  # The headline has an entrance animation.
+            page.screenshot(path=str(SHOTS / f"landing-{theme}-{width}.png"), timeout=60000)
+            crowded = page.evaluate(HEADER)
+            check(f"{name}: the header controls are inside the window and do not overlap", not crowded, crowded)
+            check(f"{name}: no horizontal overflow", page.evaluate("() => document.scrollingElement.scrollWidth <= innerWidth + 1"))
+            launch.click()
+            expect(page.locator("main h1:visible")).to_have_text("Studio", timeout=45000)
+            check(f"{name}: Launch Portal opens the Studio in the same theme", page.evaluate("() => document.documentElement.dataset.theme || 'dark'") == theme)
+            watch.report(name)
+        except Exception as error:
+            check(f"{name}: the page works", False, str(error)[:300])
+        finally:
+            context.close()
+
 
 GROUPS = {  # name: (function, needs the gateway)
     "auth": (group_auth, True), "api": (group_api, True), "visitor": (group_visitor, True), "classroom": (group_classroom, True),
     "student": (group_student, True), "ledger": (group_ledger, True), "studio": (group_studio, False),
-    "shell": (group_shell, False), "down": (group_down, False), "layout": (group_layout, False), "landing": (group_landing, False),
+    "shell": (group_shell, False), "down": (group_down, False), "layout": (group_layout, False), "dialogs": (group_dialogs, True), "landing": (group_landing, False),
 }
 
 

@@ -171,7 +171,7 @@ function FileField({ label, hint, accept, busy, onFile, chosen }) {
     <div className="cr-file">
       <label className="vx-btn vx-btn-ghost">
         {busy ? <span className="vx-spinner" aria-hidden="true" /> : <FileUp size={15} aria-hidden="true" />}
-        {busy ? 'Reading file' : `Choose ${label.toLowerCase()}`}
+        {busy ? 'Reading file' : `Choose ${label.replace('File', 'file')}`}
         <input type="file" accept={accept} disabled={busy} aria-label={label} onChange={(e) => { onFile(e.target.files[0]); e.target.value = ''; }} />
       </label>
       <span className="vx-muted">{chosen || hint}</span>
